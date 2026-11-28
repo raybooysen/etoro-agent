@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
 
+# Never run two releases at once — they would race on the version bump.
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
 jobs:
   publish:
     # Skip version bump commits to avoid infinite loop
@@ -11,19 +16,21 @@ jobs:
     runs-on: ubuntu-latest
 
     permissions:
-      contents: write
+      contents: write # push the release commit and tag
+      id-token: write # npm trusted publishing (OIDC) — no NPM_TOKEN needed
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+      # Trusted publishing requires Node >= 22.14 and npm >= 11.5.1 (Node 24 ships npm 11).
       - name: Use Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-          cache: npm
+          package-manager-cache: false # never use caching in release builds
 
       - name: Install dependencies
         run: npm ci
@@ -39,15 +46,19 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
+      # Bump and commit locally only. Nothing is pushed until npm publish succeeds,
+      # so a failed publish no longer leaves orphan release commits/tags on main.
       - name: Bump version
         run: |
           NEW_VERSION=$(npm version patch --no-git-tag-version)
           git add package.json package-lock.json
           git commit -m "chore: release ${NEW_VERSION}"
           git tag "${NEW_VERSION}"
-          git push --follow-tags
 
+      # Authenticates via OIDC against the trusted publisher configured on npmjs.com.
+      # Provenance attestations are generated automatically.
       - name: Publish to npm
         run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Push release commit and tag
+        run: git push --follow-tags
