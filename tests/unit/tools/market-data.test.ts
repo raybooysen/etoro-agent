@@ -14,7 +14,7 @@ function makeMockClient(getResponse: unknown = []): EtoroClient {
     }),
   );
   return new EtoroClient(
-    { apiKey: "test", userKey: "test", environment: "demo" },
+    { publicKey: "test", privateKey: "test", environment: "demo" },
     {
       rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter,
       fetchFn: mockFetch as typeof fetch,
@@ -31,7 +31,7 @@ function makeMockClientThatThrows(): EtoroClient {
     }),
   );
   return new EtoroClient(
-    { apiKey: "test", userKey: "test", environment: "demo" },
+    { publicKey: "test", privateKey: "test", environment: "demo" },
     {
       rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter,
       fetchFn: mockFetch as typeof fetch,
@@ -54,7 +54,7 @@ describe("enrichWithNames", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ instrumentDisplayDatas: [{ instrumentID: 1, instrumentDisplayName: "Apple Inc.", symbolFull: "AAPL.US" }] }), { status: 200, statusText: "OK", headers: { "Content-Type": "application/json" } }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ instrumentDisplayDatas: [{ instrumentID: 2, instrumentDisplayName: "Microsoft Corp.", symbolFull: "MSFT.US" }] }), { status: 200, statusText: "OK", headers: { "Content-Type": "application/json" } }));
     const client = new EtoroClient(
-      { apiKey: "test", userKey: "test", environment: "demo" },
+      { publicKey: "test", privateKey: "test", environment: "demo" },
       { rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter, fetchFn: mockFetch as typeof fetch },
     );
 
@@ -88,7 +88,7 @@ describe("enrichWithNames", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ instrumentDisplayDatas: [{ instrumentID: 1, instrumentDisplayName: "Apple Inc.", symbolFull: "AAPL.US" }] }), { status: 200, statusText: "OK", headers: { "Content-Type": "application/json" } }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ instrumentDisplayDatas: [] }), { status: 200, statusText: "OK", headers: { "Content-Type": "application/json" } }));
     const client = new EtoroClient(
-      { apiKey: "test", userKey: "test", environment: "demo" },
+      { publicKey: "test", privateKey: "test", environment: "demo" },
       { rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter, fetchFn: mockFetch as typeof fetch },
     );
 
@@ -153,7 +153,7 @@ describe("enrichWithNames", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ instrumentDisplayDatas: [{ instrumentID: 2, instrumentDisplayName: "Microsoft", symbolFull: "MSFT" }] }), { status: 200, statusText: "OK", headers: { "Content-Type": "application/json" } }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ instrumentDisplayDatas: [{ instrumentID: 1, instrumentDisplayName: "Apple", symbolFull: "AAPL" }] }), { status: 200, statusText: "OK", headers: { "Content-Type": "application/json" } }));
     const client = new EtoroClient(
-      { apiKey: "test", userKey: "test", environment: "demo" },
+      { publicKey: "test", privateKey: "test", environment: "demo" },
       { rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter, fetchFn: mockFetch as typeof fetch },
     );
 
@@ -176,7 +176,7 @@ describe("enrichWithNames", () => {
       }),
     );
     const client = new EtoroClient(
-      { apiKey: "test", userKey: "test", environment: "demo" },
+      { publicKey: "test", privateKey: "test", environment: "demo" },
       {
         rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter,
         fetchFn: mockFetch as typeof fetch,
@@ -204,7 +204,7 @@ describe("market-data tool handlers (via mock client)", () => {
       }),
     );
     const client = new EtoroClient(
-      { apiKey: "test", userKey: "test", environment: "demo" },
+      { publicKey: "test", privateKey: "test", environment: "demo" },
       {
         rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter,
         fetchFn: mockFetch as typeof fetch,
@@ -239,7 +239,7 @@ describe("market-data tool handlers (via mock client)", () => {
       }),
     );
     const client = new EtoroClient(
-      { apiKey: "test", userKey: "test", environment: "demo" },
+      { publicKey: "test", privateKey: "test", environment: "demo" },
       {
         rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter,
         fetchFn: mockFetch as typeof fetch,
@@ -262,7 +262,7 @@ describe("market-data tool handlers (via mock client)", () => {
       }),
     );
     const client = new EtoroClient(
-      { apiKey: "test", userKey: "test", environment: "demo" },
+      { publicKey: "test", privateKey: "test", environment: "demo" },
       {
         rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter,
         fetchFn: mockFetch as typeof fetch,
@@ -290,7 +290,7 @@ describe("market-data tool handlers (via mock client)", () => {
       }),
     );
     const client = new EtoroClient(
-      { apiKey: "test", userKey: "test", environment: "demo" },
+      { publicKey: "test", privateKey: "test", environment: "demo" },
       {
         rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter,
         fetchFn: mockFetch as typeof fetch,
@@ -412,7 +412,7 @@ describe("get_market_status (via mock client)", () => {
       new Response(JSON.stringify(searchResponse), { status: 200, statusText: "OK", headers: { "Content-Type": "application/json" } }),
     );
     const client = new EtoroClient(
-      { apiKey: "test", userKey: "test", environment: "demo" },
+      { publicKey: "test", privateKey: "test", environment: "demo" },
       { rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter, fetchFn: mockFetch as typeof fetch },
     );
 
@@ -442,7 +442,7 @@ describe("get_market_status (via mock client)", () => {
       new Response(JSON.stringify({ items: [], totalItems: 0 }), { status: 200, statusText: "OK", headers: { "Content-Type": "application/json" } }),
     );
     const client = new EtoroClient(
-      { apiKey: "test", userKey: "test", environment: "demo" },
+      { publicKey: "test", privateKey: "test", environment: "demo" },
       { rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter, fetchFn: mockFetch as typeof fetch },
     );
 

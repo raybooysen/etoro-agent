@@ -319,20 +319,33 @@ describe("get_portfolio handler", () => {
     expect(pnl.positions[0]).toMatchObject({ instrumentDisplayName: "Apple" });
   });
 
-  it("order view fetches order info by ID", async () => {
-    const { client, handler } = setupPortfolio({ get: vi.fn().mockResolvedValue({ status: "Filled" }) });
+  it("order view looks up the order by ID via the v2 lookup endpoint", async () => {
+    const { client, handler } = setupPortfolio({ get: vi.fn().mockResolvedValue({ status: { id: 3 } }) });
 
     const result = await handler({ view: "order", orderId: 42 });
 
-    expect(client.get).toHaveBeenCalledWith(demoPaths.orderInfo(42));
-    expect(JSON.parse(result.content[0].text)).toEqual({ status: "Filled" });
+    expect(client.get).toHaveBeenCalledWith("/api/v2/trading/info/demo/orders:lookup", { orderId: "42" });
+    expect(JSON.parse(result.content[0].text)).toEqual({ status: { id: 3 } });
   });
 
-  it("rejects order view without orderId", async () => {
+  it("order view looks up the order by referenceId", async () => {
+    const { client, handler } = setupPortfolio({ get: vi.fn().mockResolvedValue({}) });
+    await handler({ view: "order", referenceId: "ref-uuid" });
+    expect(client.get).toHaveBeenCalledWith(demoPaths.orderLookup(), { referenceId: "ref-uuid" });
+  });
+
+  it("rejects order view without orderId or referenceId", async () => {
     const { handler } = setupPortfolio();
     const result = await handler({ view: "order" });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe("orderId is required when view is 'order'");
+    expect(result.content[0].text).toBe("Provide exactly one of orderId or referenceId when view is 'order'");
+  });
+
+  it("rejects order view with both orderId and referenceId", async () => {
+    const { client, handler } = setupPortfolio();
+    const result = await handler({ view: "order", orderId: 1, referenceId: "x" });
+    expect(result.isError).toBe(true);
+    expect(client.get).not.toHaveBeenCalled();
   });
 
   it("returns errorContent when the client throws", async () => {
@@ -354,7 +367,7 @@ describe("get_trade_history handler", () => {
   it("fetches trade history without enrichment by default", async () => {
     const { client, handler } = setupHistory({ get: vi.fn().mockResolvedValue({ items: [] }) });
     await handler({ minDate: "2026-01-01" });
-    expect(client.get).toHaveBeenCalledWith(demoPaths.tradeHistory(), { minDate: "2026-01-01" });
+    expect(client.get).toHaveBeenCalledWith("/api/v1/trading/info/trade/demo/history", { minDate: "2026-01-01" });
   });
 
   it("passes through page and pageSize when provided", async () => {

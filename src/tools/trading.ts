@@ -3,6 +3,20 @@ import { z } from "zod";
 import { EtoroClient } from "../client.js";
 import type { PathResolver } from "../utils/path-resolver.js";
 import { jsonContent, errorContent } from "../utils/formatters.js";
+import {
+  OrderInputSchema,
+  OrderTypeSchema,
+  SettlementTypeSchema,
+  StopLossTypeSchema,
+  TransactionSchema,
+  UpdatePositionSchema,
+  formatIssues,
+  type ClosePosition,
+  type OrderRequest,
+  type UpdatePosition,
+} from "../types/api.js";
+
+type BuildResult<T> = { ok: true; body: T } | { ok: false; error: string };
 
 /** Look up InstrumentID for a position from the portfolio response. */
 export function lookupInstrumentId(portfolio: unknown, positionId: number): number | undefined {
@@ -36,6 +50,52 @@ export function lookupInstrumentId(portfolio: unknown, positionId: number): numb
   return undefined;
 }
 
+/** Drop keys whose value is undefined so they are not sent to the API. */
+function compact<T extends Record<string, unknown>>(obj: T): T {
+  return Object.fromEntries(Object.entries(obj).filter(([, v]) => v !== undefined)) as T;
+}
+
+/**
+ * Validate order input and build the v2 unified order request body.
+ * Shared by the `open_order` MCP tool and the `trade open` CLI command.
+ */
+export function buildOrderRequest(input: Record<string, unknown>): BuildResult<OrderRequest> {
+  const parsed = OrderInputSchema.safeParse(compact(input));
+  if (!parsed.success) return { ok: false, error: formatIssues(parsed.error) };
+  return { ok: true, body: { action: "open", ...compact(parsed.data) } };
+}
+
+/** Validate and build the v2 position update (SL/TP) request body. */
+export function buildUpdatePositionRequest(input: Record<string, unknown>): BuildResult<UpdatePosition> {
+  const parsed = UpdatePositionSchema.safeParse(compact(input));
+  if (!parsed.success) return { ok: false, error: formatIssues(parsed.error) };
+  return { ok: true, body: compact(parsed.data) };
+}
+
+/** Build the v1 close-position body (PascalCase, `InstrumentId`). */
+export function buildClosePositionBody(instrumentId: number, unitsToDeduct?: number): ClosePosition {
+  const body: ClosePosition = { InstrumentId: instrumentId };
+  if (unitsToDeduct !== undefined) body.UnitsToDeduct = unitsToDeduct;
+  return body;
+}
+
+/** Shared MCP parameter shape for opening an order (mirrors the v2 API field names). */
+const openOrderParams = {
+  transaction: TransactionSchema.describe("'buy' opens a long position, 'sellShort' opens a short position"),
+  instrumentId: z.number().int().positive().optional().describe("Instrument ID (provide exactly one of instrumentId or symbol)"),
+  symbol: z.string().optional().describe("Ticker symbol, e.g. 'AAPL' (provide exactly one of instrumentId or symbol)"),
+  amount: z.number().positive().optional().describe("Cash amount in USD (provide exactly one of amount or units)"),
+  units: z.number().positive().optional().describe("Number of units (provide exactly one of amount or units)"),
+  leverage: z.number().int().min(1).optional().describe("Leverage multiplier (default 1). >1 requires stopLossRate"),
+  orderType: OrderTypeSchema.optional().describe("'mkt' market (default), 'mit' market-if-touched (pending order at triggerRate — replaces limit orders), 'limitIOC' immediate-or-cancel at limitRate"),
+  triggerRate: z.number().positive().optional().describe("Trigger price — required for 'mit', not allowed otherwise"),
+  limitRate: z.number().positive().optional().describe("Limit price — required for 'limitIOC', not allowed otherwise"),
+  stopLossRate: z.number().min(0).optional().describe("Stop loss rate. Required when leverage > 1, for sellShort, or trailing stops"),
+  takeProfitRate: z.number().min(0).optional().describe("Take profit rate"),
+  stopLossType: StopLossTypeSchema.optional().describe("'fixed' (default) or 'trailing'"),
+  settlementType: SettlementTypeSchema.optional().describe("Optional settlement type: cfd, real, realFutures, marginTrade"),
+};
+
 export function registerTradingTools(
   server: McpServer,
   client: EtoroClient,
@@ -43,40 +103,15 @@ export function registerTradingTools(
 ): void {
   server.tool(
     "open_order",
-    "Open a new trading position (market order by amount or units)",
-    {
-      order_type: z.enum(["by_amount", "by_units"]).describe("Order type: 'by_amount' for cash amount, 'by_units' for unit count"),
-      InstrumentID: z.number().int().positive().describe("Instrument ID to trade"),
-      IsBuy: z.boolean().describe("true = Buy (long), false = Sell (short)"),
-      Leverage: z.number().int().positive().describe("Leverage multiplier"),
-      Amount: z.number().positive().optional().describe("Cash amount (required for by_amount)"),
-      AmountInUnits: z.number().positive().optional().describe("Number of units (required for by_units)"),
-      StopLossRate: z.number().positive().optional().describe("Stop loss rate"),
-      TakeProfitRate: z.number().positive().optional().describe("Take profit rate"),
-      IsTslEnabled: z.boolean().optional().describe("Enable trailing stop loss"),
-      IsNoStopLoss: z.boolean().optional().describe("No stop loss"),
-      IsNoTakeProfit: z.boolean().optional().describe("No take profit"),
-    },
+    "Place an order to open a position (market, market-if-touched, or limit IOC). " +
+      "A success response means the order was accepted, not executed — check it with get_portfolio view 'order' " +
+      "(a new order can take a few seconds to become visible to the lookup; retry on 'not found').",
+    openOrderParams,
     async (args) => {
       try {
-        const { order_type, Amount, AmountInUnits, ...rest } = args;
-
-        if (order_type === "by_amount" && Amount === undefined) {
-          return errorContent("Amount is required for order_type 'by_amount'");
-        }
-        if (order_type === "by_units" && AmountInUnits === undefined) {
-          return errorContent("AmountInUnits is required for order_type 'by_units'");
-        }
-
-        const subpath = order_type === "by_amount"
-          ? "market-open-orders/by-amount"
-          : "market-open-orders/by-units";
-
-        const body = order_type === "by_amount"
-          ? { ...rest, Amount }
-          : { ...rest, AmountInUnits };
-
-        const result = await client.post(paths.trading(subpath), body);
+        const built = buildOrderRequest(args);
+        if (!built.ok) return errorContent(`Invalid order: ${built.error}`);
+        const result = await client.post(paths.orders(), built.body);
         return jsonContent(result);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -87,31 +122,28 @@ export function registerTradingTools(
 
   server.tool(
     "close_position",
-    "Close an open trading position at market rate",
+    "Close an open trading position (fully or partially) at market rate",
     {
       positionId: z.number().int().positive().describe("Position ID to close"),
-      InstrumentID: z.number().int().positive().optional().describe("Instrument ID (optional)"),
-      UnitsToDeduct: z.number().positive().optional().describe("Partial close: number of units to close"),
+      instrumentId: z.number().int().positive().optional().describe("Instrument ID (looked up from the portfolio if omitted)"),
+      unitsToDeduct: z.number().positive().optional().describe("Partial close: number of units to close (omit to close fully)"),
     },
-    async ({ positionId, InstrumentID, UnitsToDeduct }) => {
+    async ({ positionId, instrumentId, unitsToDeduct }) => {
       try {
-        let instrumentId = InstrumentID;
+        let resolvedInstrumentId = instrumentId;
 
-        // Auto-lookup InstrumentID from portfolio if not provided
-        if (instrumentId === undefined) {
+        // Auto-lookup instrument ID from portfolio if not provided
+        if (resolvedInstrumentId === undefined) {
           const portfolio = await client.get<unknown>(paths.portfolio());
-          instrumentId = lookupInstrumentId(portfolio, positionId);
-          if (instrumentId === undefined) {
-            return errorContent(`Could not find position ${positionId} in portfolio. Provide InstrumentID explicitly.`);
+          resolvedInstrumentId = lookupInstrumentId(portfolio, positionId);
+          if (resolvedInstrumentId === undefined) {
+            return errorContent(`Could not find position ${positionId} in portfolio. Provide instrumentId explicitly.`);
           }
         }
 
-        const body: Record<string, unknown> = { InstrumentID: instrumentId };
-        if (UnitsToDeduct !== undefined) body.UnitsToDeduct = UnitsToDeduct;
-
         const result = await client.post(
           paths.trading(`market-close-orders/positions/${positionId}`),
-          body,
+          buildClosePositionBody(resolvedInstrumentId, unitsToDeduct),
         );
         return jsonContent(result);
       } catch (error) {
@@ -123,35 +155,30 @@ export function registerTradingTools(
 
   server.tool(
     "manage_order",
-    "Manage orders: cancel open/close market orders, place/cancel limit orders",
+    "Manage orders and positions: cancel a pending open order, cancel a pending close order, " +
+      "or update stop-loss/take-profit on an open position",
     {
       action: z.enum([
-        "cancel_open_order",
+        "cancel_order",
         "cancel_close_order",
-        "place_limit_order",
-        "cancel_limit_order",
+        "update_position",
       ]).describe("Action to perform"),
       orderId: z.number().int().positive().optional().describe("Order ID (required for cancel actions)"),
-      InstrumentID: z.number().int().positive().optional().describe("Instrument ID (required for limit orders)"),
-      IsBuy: z.boolean().optional().describe("Buy or sell (required for limit orders)"),
-      Leverage: z.number().int().positive().optional().describe("Leverage (required for limit orders)"),
-      Amount: z.number().positive().optional().describe("Cash amount (for limit orders)"),
-      AmountInUnits: z.number().positive().optional().describe("Units (for limit orders)"),
-      Rate: z.number().positive().optional().describe("Limit price (required for limit orders)"),
-      StopLossRate: z.number().positive().optional().describe("Stop loss rate"),
-      TakeProfitRate: z.number().positive().optional().describe("Take profit rate"),
-      IsTslEnabled: z.boolean().optional().describe("Enable trailing stop loss"),
-      IsNoStopLoss: z.boolean().optional().describe("No stop loss"),
-      IsNoTakeProfit: z.boolean().optional().describe("No take profit"),
+      positionId: z.number().int().positive().optional().describe("Position ID (required for update_position)"),
+      stopLossRate: z.number().min(0).optional().describe("New stop loss rate (update_position)"),
+      takeProfitRate: z.number().min(0).optional().describe("New take profit rate (update_position)"),
+      stopLossType: StopLossTypeSchema.optional().describe("'fixed' or 'trailing' (update_position)"),
+      clearStopLoss: z.boolean().optional().describe("Remove the stop loss (update_position)"),
+      clearTakeProfit: z.boolean().optional().describe("Remove the take profit (update_position)"),
     },
     async (args) => {
       try {
-        const { action, orderId } = args;
+        const { action, orderId, positionId, ...update } = args;
 
         switch (action) {
-          case "cancel_open_order": {
-            if (orderId === undefined) return errorContent("orderId is required for cancel_open_order");
-            const result = await client.delete(paths.trading(`market-open-orders/${orderId}`));
+          case "cancel_order": {
+            if (orderId === undefined) return errorContent("orderId is required for cancel_order");
+            const result = await client.delete(paths.orders(orderId));
             return jsonContent(result);
           }
           case "cancel_close_order": {
@@ -159,27 +186,11 @@ export function registerTradingTools(
             const result = await client.delete(paths.trading(`market-close-orders/${orderId}`));
             return jsonContent(result);
           }
-          case "place_limit_order": {
-            const { InstrumentID, IsBuy, Leverage, Rate } = args;
-            if (!InstrumentID || IsBuy === undefined || !Leverage || !Rate) {
-              return errorContent("InstrumentID, IsBuy, Leverage, and Rate are required for place_limit_order");
-            }
-            const body: Record<string, unknown> = {
-              InstrumentID, IsBuy, Leverage, Rate,
-            };
-            if (args.Amount !== undefined) body.Amount = args.Amount;
-            if (args.AmountInUnits !== undefined) body.AmountInUnits = args.AmountInUnits;
-            if (args.StopLossRate !== undefined) body.StopLossRate = args.StopLossRate;
-            if (args.TakeProfitRate !== undefined) body.TakeProfitRate = args.TakeProfitRate;
-            if (args.IsTslEnabled !== undefined) body.IsTslEnabled = args.IsTslEnabled;
-            if (args.IsNoStopLoss !== undefined) body.IsNoStopLoss = args.IsNoStopLoss;
-            if (args.IsNoTakeProfit !== undefined) body.IsNoTakeProfit = args.IsNoTakeProfit;
-            const result = await client.post(paths.trading("limit-orders"), body);
-            return jsonContent(result);
-          }
-          case "cancel_limit_order": {
-            if (orderId === undefined) return errorContent("orderId is required for cancel_limit_order");
-            const result = await client.delete(paths.trading(`limit-orders/${orderId}`));
+          case "update_position": {
+            if (positionId === undefined) return errorContent("positionId is required for update_position");
+            const built = buildUpdatePositionRequest(update);
+            if (!built.ok) return errorContent(`Invalid update: ${built.error}`);
+            const result = await client.patch(paths.position(positionId), built.body);
             return jsonContent(result);
           }
         }

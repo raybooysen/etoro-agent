@@ -12,6 +12,7 @@ MCP server and CLI for the [eToro Public API](https://api-portal.etoro.com/). Tw
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Configuration](#configuration)
+- [Migrating from 1.x](#migrating-from-1x)
 - [CLI Reference](#cli-reference)
   - [Identity](#identity)
   - [Market Data](#market-data)
@@ -19,8 +20,8 @@ MCP server and CLI for the [eToro Public API](https://api-portal.etoro.com/). Tw
   - [Trading](#trading)
   - [Social](#social)
   - [Watchlists](#watchlists)
-  - [Feeds](#feeds)
   - [Discovery](#discovery)
+  - [Agent Portfolios](#agent-portfolios)
 - [MCP Server Setup](#mcp-server-setup)
   - [Claude Desktop](#claude-desktop)
   - [Claude Code](#claude-code)
@@ -40,24 +41,23 @@ MCP server and CLI for the [eToro Public API](https://api-portal.etoro.com/). Tw
 | Category | Capabilities |
 |----------|-------------|
 | **Market Data** | Search instruments, live rates, historical candles (OHLC), closing prices, reference data (exchanges, industries, instrument types) |
-| **Trading** | Market orders (by amount or units), limit orders, close positions (full or partial), cancel orders. Demo and real environments. |
-| **Portfolio** | Current positions, P&L summary, order execution status, closed trade history |
+| **Trading** | Orders by amount or units (market, market-if-touched pending orders, limit IOC), stop-loss/take-profit (incl. trailing), modify SL/TP on open positions, close positions (full or partial), cancel orders. Demo and real environments. |
+| **Portfolio** | Current positions, P&L summary, order status and resulting positions, closed trade history |
 | **Social** | Discover/search traders, public portfolios, gain metrics, daily performance, copier data |
 | **Watchlists** | Full CRUD — create, rename, delete, reorder, add/remove instruments, default and public watchlists |
-| **Feeds** | Instrument and user social feeds, create posts, comment on posts |
 | **Discovery** | Curated investment lists, personalized market recommendations |
-| **Agent Portfolios** | Create/manage agent portfolios and user tokens |
+| **Agent Portfolios** | List/create/delete agent portfolios, manage user tokens and scopes |
 
 ## Prerequisites
 
 - **Node.js 22+**
-- **eToro API keys** — two keys are required:
-  - **API Key** (`x-api-key`) — obtained through the [eToro API Portal](https://api-portal.etoro.com) subscription
-  - **User Key** (`x-user-key`) — generated in your eToro account at [Settings > Trading > API Key Management](https://www.etoro.com/settings/trading)
+- **eToro API keys** — generated in your eToro account at [Settings > Trading > API Key Management](https://www.etoro.com/settings/trading). Each key has two parts:
+  - **Public key** (sent as the `x-api-key` header) — identifies the application
+  - **Private key** (sent as the `x-user-key` header) — identifies your account
 
-When creating your User Key, you choose:
+Use the copy icon next to each value — the on-screen text may be truncated. When creating a key, you choose:
 - **Environment** — Demo or Real (keys are environment-specific)
-- **Permissions** — Read (portfolio, market data) or Read+Write (trading, posts)
+- **Permissions** — Read (portfolio, market data) or Read+Write (trading, watchlists)
 - **IP Whitelist** — optional restriction to specific IPs
 - **Expiration** — optional expiry date
 
@@ -76,23 +76,45 @@ Both the CLI and MCP server accept configuration via environment variables with 
 
 | Config | Env Var | CLI Arg | Required | Default |
 |--------|---------|---------|----------|---------|
-| API Key | `ETORO_API_KEY` | `--api-key` | Yes | — |
-| User Key | `ETORO_USER_KEY` | `--user-key` | Yes | — |
+| Public key | `ETORO_PUBLIC_KEY` | `--public-key` | Yes | — |
+| Private key | `ETORO_PRIVATE_KEY` | `--private-key` | Yes | — |
 | Environment | `ETORO_ENVIRONMENT` | `--environment` | No | `demo` |
 
 Set environment variables once to avoid repeating credentials:
 
 ```bash
-export ETORO_API_KEY=your-api-key
-export ETORO_USER_KEY=your-user-key
+export ETORO_PUBLIC_KEY=your-public-key
+export ETORO_PRIVATE_KEY=your-private-key
 export ETORO_ENVIRONMENT=demo
 ```
+
+> **Upgrading?** The old names `ETORO_API_KEY` / `ETORO_USER_KEY` (and `--api-key` / `--user-key`) still work but are deprecated and print a warning. Rename them to the public/private names above.
 
 Or pass inline with any command:
 
 ```bash
-etoro-cli identity --api-key your-api-key --user-key your-user-key
+etoro-cli identity --public-key your-public-key --private-key your-private-key
 ```
+
+## Migrating from 1.x
+
+Version 2.0 moves to eToro's current Public API. eToro **removed** the v1 order endpoints and the social feed endpoints, so 1.x can no longer place, cancel or look up orders, and its feed tools fail.
+
+| Area | 1.x | 2.0 |
+|------|-----|-----|
+| Credentials | `ETORO_API_KEY` / `ETORO_USER_KEY`, `--api-key` / `--user-key` | `ETORO_PUBLIC_KEY` / `ETORO_PRIVATE_KEY`, `--public-key` / `--private-key` (old names still work, with a deprecation warning) |
+| `open_order` | `order_type`, `InstrumentID`, `IsBuy`, `Leverage`, `Amount` / `AmountInUnits`, `StopLossRate`, `TakeProfitRate`, `IsTslEnabled` | `transaction` (`buy`/`sellShort`), `instrumentId` or `symbol`, `amount` or `units`, `leverage`, `orderType`, `stopLossRate`, `takeProfitRate`, `stopLossType: "trailing"` |
+| Limit orders | `manage_order` `place_limit_order` with `Rate` | `open_order` with `orderType: "mit"` and `triggerRate` (CLI: `trade limit --rate` still works) |
+| Cancel orders | `cancel_open_order` / `cancel_limit_order` | `cancel_order` |
+| Modify SL/TP | not supported (close and reopen) | `manage_order` `update_position` / `etoro-cli trade update` |
+| `close_position` | `InstrumentID`, `UnitsToDeduct` | `instrumentId`, `unitsToDeduct` |
+| Order status | `get_portfolio` `view: "order"` + `orderId` | same, plus `referenceId`; returns the v2 lookup (`status.id`, `positionExecutions`) |
+| CLI `trade open` | `--leverage` and `--amount` required | `--leverage` optional (default 1); `--amount` **or** `--units`; `--symbol` accepted |
+| CLI `trade cancel` | `--type limit\|market` | `--type close` (cancel a pending close order); default cancels an open order |
+| Feeds | `get_feeds`, `create_post`, `etoro-cli feed` | removed — eToro no longer offers these endpoints |
+| Agent portfolios | `create` with `name`; tokens via `tokenSettings` JSON | v2 fields: `agentPortfolioName`, `investmentAmountInUsd`, `userTokenName`, `scopeNames`, …; new `list_scopes` |
+
+Orders are now **asynchronous**: `open_order` returns `{ orderId, referenceId }` once the order is *accepted*. Confirm it filled with `get_portfolio` (`view: "order"`) / `etoro-cli portfolio order <orderId>`.
 
 ---
 
@@ -211,11 +233,16 @@ etoro-cli portfolio pnl
 
 #### Order status
 
-Check the execution status of a specific order.
+Check the status of an order and the positions it opened. Orders are processed asynchronously — `trade open` returns once the order is *accepted*, so use this to confirm it filled.
 
 ```bash
 etoro-cli portfolio order 12345678
+
+# Or look up by the referenceId returned from `trade open`
+etoro-cli portfolio order --reference-id 1c94300c-90aa-4303-9d00-dec376d74efb
 ```
+
+Status IDs: `3` Filled, `5` PartiallyFilled, `4` Rejected (see `status.errorMessage`), `7` Canceled, `1`/`2`/`11`/`12` still in progress (Received/Placed/WaitingForMarket/PendingTriggeredRate). A brand-new order can take a few seconds to appear — retry if you get "not found".
 
 #### Trade history
 
@@ -233,59 +260,81 @@ etoro-cli portfolio history --min-date 2025-01-01 --page 2 --page-size 10
 
 All trading commands route to demo or real API paths based on your configured environment. If you use a demo key with `--environment demo`, trades execute on your virtual portfolio.
 
-#### Open a market order (by cash amount)
+Orders use eToro's v2 order API. A successful response (`{ orderId, referenceId, token }`) means the order was **accepted**, not executed — confirm with [`portfolio order`](#order-status).
+
+#### Open a market order
+
+Identify the instrument with `--instrument <id>` **or** `--symbol <ticker>`, and size it with `--amount <usd>` **or** `--units <n>`.
 
 ```bash
-# Buy $100 of Apple stock with 1x leverage
-etoro-cli trade open --instrument 1 --buy --leverage 1 --amount 100
+# Buy $100 of Apple
+etoro-cli trade open --symbol AAPL --buy --amount 100
 
-# Short sell $50 of an instrument with 2x leverage (look up ID first)
-# etoro-cli market search "Tesla" | jq '.items[0].instrumentId'
-etoro-cli trade open --instrument <instrument_id> --sell --leverage 2 --amount 50
+# Buy 0.5 units by instrument ID (look up IDs with `market search`)
+etoro-cli trade open --instrument 100000 --buy --units 0.5
 
 # With stop loss and take profit
-etoro-cli trade open --instrument 1 --buy --leverage 1 --amount 100 \
-  --stop-loss 145.00 --take-profit 200.00
+etoro-cli trade open --symbol AAPL --buy --amount 100 --stop-loss 145.00 --take-profit 200.00
+
+# Trailing stop loss
+etoro-cli trade open --symbol AAPL --buy --amount 100 --stop-loss 145.00 --trailing
+
+# Short sell with 2x leverage — leverage > 1 and shorts require --stop-loss
+etoro-cli trade open --symbol TSLA --sell --leverage 2 --amount 50 --stop-loss 320.00
 ```
 
-#### Open a market order (by units)
+`--sell` opens a short position (`sellShort`). To exit a long position use [`trade close`](#close-a-position).
+
+#### Pending orders (market-if-touched)
+
+A market-if-touched (`mit`) order waits until the price reaches `--trigger-rate`, then executes at market. This replaces eToro's old limit/stop entry orders and works for both "buy the dip" and "buy the breakout":
 
 ```bash
-# Buy 0.5 units of an instrument (look up ID first)
-# etoro-cli market search "Bitcoin" | jq '.items[0].instrumentId'
-etoro-cli trade open-units --instrument <instrument_id> --buy --leverage 1 --units 0.5
+# Buy when price reaches $150
+etoro-cli trade open --instrument 1001 --buy --amount 100 --order-type mit --trigger-rate 150.00 \
+  --stop-loss 140.00 --take-profit 180.00
+
+# Shorthand: `trade limit --rate` is the same as `--order-type mit --trigger-rate`
+etoro-cli trade limit --instrument 1111 --buy --amount 500 --rate 260.00
+```
+
+#### Immediate limit orders (limit IOC)
+
+Executes now at `--limit-rate` or better, or is cancelled immediately (the rate must be within 10% of market):
+
+```bash
+etoro-cli trade open --symbol AAPL --buy --amount 100 --order-type limitIOC --limit-rate 151.00
 ```
 
 #### Close a position
 
 ```bash
 etoro-cli trade close 12345678
+
+# Partial close — close 2 units
+etoro-cli trade close 12345678 --units 2
 ```
 
-#### Place a limit or stop entry order
-
-A limit order executes when the instrument reaches your specified price. The same command works for both limit entries (buy the dip) and stop entries (buy the breakout) — the API accepts any rate:
+#### Modify stop loss / take profit
 
 ```bash
-# Limit buy — buy when price DROPS to $150
-etoro-cli trade limit --instrument 1001 --buy --leverage 1 --amount 100 --rate 150.00 \
-  --stop-loss 140.00 --take-profit 180.00
+# Move stop loss and take profit on an open position
+etoro-cli trade update 12345678 --stop-loss 150.00 --take-profit 210.00
 
-# Stop entry buy (breakout) — buy when price RISES to $260
-etoro-cli trade limit --instrument 1111 --buy --leverage 1 --amount 500 --rate 260.00 \
-  --stop-loss 250.00 --take-profit 280.00
-
-# Stop entry sell (breakdown) — short when price DROPS to $4300
-etoro-cli trade limit --instrument 18 --sell --leverage 1 --amount 1000 --rate 4300.00 \
-  --stop-loss 4400.00 --take-profit 4100.00
+# Switch to a trailing stop, or remove the take profit
+etoro-cli trade update 12345678 --stop-loss 150.00 --trailing
+etoro-cli trade update 12345678 --clear-take-profit
 ```
 
 #### Cancel an order
 
-Cancel a pending open order or limit order.
+Cancel a pending open order (e.g. a `mit` order waiting for its trigger, or an order waiting for the market to open). Cancellation is asynchronous — confirm with `portfolio order` (status `7` = Canceled).
 
 ```bash
 etoro-cli trade cancel 12345678
+
+# Cancel a pending close order instead
+etoro-cli trade cancel 12345678 --type close
 ```
 
 ### Social
@@ -369,32 +418,11 @@ etoro-cli watchlist add-items abc123 <id1>,<id2>,<id3>
 etoro-cli watchlist remove-items abc123 <id1>,<id2>
 ```
 
-### Feeds
-
-#### Read instrument feed
-
-Get social posts about a specific instrument.
+#### Rename or reorder a watchlist
 
 ```bash
-# Default: 20 posts
-etoro-cli feed instrument 1
-
-# Custom pagination
-etoro-cli feed instrument 1 --take 50 --offset 20
-```
-
-#### Read user feed
-
-Get social posts from a specific user.
-
-```bash
-etoro-cli feed user 12345 --take 10
-```
-
-#### Create a post
-
-```bash
-etoro-cli feed post --message "Bullish on tech this quarter!" --owner 12345
+etoro-cli watchlist rename abc123 "Tech Leaders 2026"
+etoro-cli watchlist rank abc123 1
 ```
 
 ### Discovery
@@ -434,11 +462,28 @@ etoro-cli social search --period CurrYear --popular-investor --page-size 50 | \
   jq '.items[] | select(.gain > 20) | {userName, gain, riskScore}'
 ```
 
+### Agent Portfolios
+
+Agent portfolios let an automated agent trade a dedicated portfolio that you copy. **Creating one deducts `--amount` from your account balance.** The feature must be enabled for your eToro account (otherwise eToro returns 403).
+
+```bash
+etoro-cli agent-portfolio list
+etoro-cli agent-portfolio scopes          # scope names available for user tokens
+
+etoro-cli agent-portfolio create --name Momentum --amount 1000 \
+  --token-name momentum-bot --scopes etoro-public:demo:read,etoro-public:demo:write
+
+etoro-cli agent-portfolio create-token <portfolioId> --token-name bot2 --scopes etoro-public:demo:read
+etoro-cli agent-portfolio update-token <portfolioId> <tokenId> --ips 203.0.113.10
+etoro-cli agent-portfolio revoke-token <portfolioId> <tokenId>
+etoro-cli agent-portfolio delete <portfolioId>
+```
+
 ---
 
 ## MCP Server Setup
 
-The MCP server exposes the same eToro API capabilities as 19 MCP tools, accessible from any MCP-compatible client. The server communicates via stdio transport.
+The MCP server exposes the same eToro API capabilities as 17 MCP tools, accessible from any MCP-compatible client. The server communicates via stdio transport.
 
 ### Claude Desktop
 
@@ -453,8 +498,8 @@ Edit your config file:
       "command": "node",
       "args": ["/absolute/path/to/etoro-agent/dist/index.js"],
       "env": {
-        "ETORO_API_KEY": "your-api-key",
-        "ETORO_USER_KEY": "your-user-key",
+        "ETORO_PUBLIC_KEY": "your-public-key",
+        "ETORO_PRIVATE_KEY": "your-private-key",
         "ETORO_ENVIRONMENT": "demo"
       }
     }
@@ -470,8 +515,8 @@ Add via CLI:
 
 ```bash
 claude mcp add etoro \
-  -e ETORO_API_KEY=your-api-key \
-  -e ETORO_USER_KEY=your-user-key \
+  -e ETORO_PUBLIC_KEY=your-public-key \
+  -e ETORO_PRIVATE_KEY=your-private-key \
   -e ETORO_ENVIRONMENT=demo \
   -- node /absolute/path/to/etoro-agent/dist/index.js
 ```
@@ -485,8 +530,8 @@ Or add to `~/.claude.json` manually:
       "command": "node",
       "args": ["/absolute/path/to/etoro-agent/dist/index.js"],
       "env": {
-        "ETORO_API_KEY": "your-api-key",
-        "ETORO_USER_KEY": "your-user-key",
+        "ETORO_PUBLIC_KEY": "your-public-key",
+        "ETORO_PRIVATE_KEY": "your-private-key",
         "ETORO_ENVIRONMENT": "demo"
       }
     }
@@ -501,7 +546,7 @@ Verify with `claude mcp list`.
 Via CLI:
 
 ```bash
-openclaw mcp set etoro '{"command":"node","args":["/absolute/path/to/etoro-agent/dist/index.js"],"env":{"ETORO_API_KEY":"your-api-key","ETORO_USER_KEY":"your-user-key","ETORO_ENVIRONMENT":"demo"}}'
+openclaw mcp set etoro '{"command":"node","args":["/absolute/path/to/etoro-agent/dist/index.js"],"env":{"ETORO_PUBLIC_KEY":"your-public-key","ETORO_PRIVATE_KEY":"your-private-key","ETORO_ENVIRONMENT":"demo"}}'
 ```
 
 Or add to your OpenClaw config under `mcp.servers`:
@@ -514,8 +559,8 @@ Or add to your OpenClaw config under `mcp.servers`:
         "command": "node",
         "args": ["/absolute/path/to/etoro-agent/dist/index.js"],
         "env": {
-          "ETORO_API_KEY": "your-api-key",
-          "ETORO_USER_KEY": "your-user-key",
+          "ETORO_PUBLIC_KEY": "your-public-key",
+          "ETORO_PRIVATE_KEY": "your-private-key",
           "ETORO_ENVIRONMENT": "demo"
         }
       }
@@ -537,8 +582,8 @@ Create `.cursor/mcp.json` in your workspace root:
       "command": "node",
       "args": ["/absolute/path/to/etoro-agent/dist/index.js"],
       "env": {
-        "ETORO_API_KEY": "your-api-key",
-        "ETORO_USER_KEY": "your-user-key",
+        "ETORO_PUBLIC_KEY": "your-public-key",
+        "ETORO_PRIVATE_KEY": "your-private-key",
         "ETORO_ENVIRONMENT": "demo"
       }
     }
@@ -557,8 +602,8 @@ Edit `~/.codeium/windsurf/mcp_config.json`:
       "command": "node",
       "args": ["/absolute/path/to/etoro-agent/dist/index.js"],
       "env": {
-        "ETORO_API_KEY": "your-api-key",
-        "ETORO_USER_KEY": "your-user-key",
+        "ETORO_PUBLIC_KEY": "your-public-key",
+        "ETORO_PRIVATE_KEY": "your-private-key",
         "ETORO_ENVIRONMENT": "demo"
       }
     }
@@ -577,8 +622,8 @@ Configure two server instances to access both environments simultaneously. This 
       "command": "node",
       "args": ["/absolute/path/to/etoro-agent/dist/index.js"],
       "env": {
-        "ETORO_API_KEY": "demo-api-key",
-        "ETORO_USER_KEY": "demo-user-key",
+        "ETORO_PUBLIC_KEY": "demo-public-key",
+        "ETORO_PRIVATE_KEY": "demo-private-key",
         "ETORO_ENVIRONMENT": "demo"
       }
     },
@@ -586,8 +631,8 @@ Configure two server instances to access both environments simultaneously. This 
       "command": "node",
       "args": ["/absolute/path/to/etoro-agent/dist/index.js"],
       "env": {
-        "ETORO_API_KEY": "real-api-key",
-        "ETORO_USER_KEY": "real-user-key",
+        "ETORO_PUBLIC_KEY": "real-public-key",
+        "ETORO_PRIVATE_KEY": "real-private-key",
         "ETORO_ENVIRONMENT": "real"
       }
     }
@@ -606,7 +651,8 @@ Once connected, you can ask your AI assistant things like:
 - *"Create a watchlist called 'Tech Leaders' and add AAPL, MSFT, GOOGL"*
 - *"Show me 1-hour candles for Bitcoin over the last 24 hours"*
 - *"Close my Tesla position"*
-- *"What limit orders do I have open?"*
+- *"Buy $200 of Apple if it drops to $150, with a stop loss at $140"*
+- *"Move the stop loss on my Bitcoin position to $90,000"*
 
 ---
 
@@ -621,18 +667,18 @@ Once connected, you can ask your AI assistant things like:
 | `get_candles` | Get OHLC candle data | `instrumentId`, `interval`, `count`, `direction` |
 | `get_reference_data` | Get instrument types, exchanges, or industries | `type`, `ids` (optional filter) |
 | `get_market_status` | Check if instruments are currently tradeable | `symbols` (comma-separated, e.g. "AAPL,BTC") |
-| `open_order` | Open a market order | `order_type` (by_amount/by_units), `InstrumentID`, `IsBuy`, `Leverage`, `Amount`/`AmountInUnits` |
-| `close_position` | Close an open position | `positionId`, `UnitsToDeduct` (optional partial close) |
-| `manage_order` | Cancel or place limit orders | `action` (cancel_open_order/cancel_close_order/place_limit_order/cancel_limit_order), `orderId`, order params |
-| `get_portfolio` | View positions, P&L, or order status | `view` (positions/pnl/order), `orderId` |
+| `open_order` | Place an order to open a position (v2 orders API) | `transaction` (buy/sellShort), `instrumentId` or `symbol`, `amount` or `units`, `leverage`, `orderType` (mkt/mit/limitIOC), `triggerRate`, `limitRate`, `stopLossRate`, `takeProfitRate`, `stopLossType` (fixed/trailing), `settlementType` |
+| `close_position` | Close an open position | `positionId`, `instrumentId` (auto-looked-up if omitted), `unitsToDeduct` (optional partial close) |
+| `manage_order` | Cancel orders or modify SL/TP | `action` (cancel_order/cancel_close_order/update_position), `orderId`, `positionId`, `stopLossRate`, `takeProfitRate`, `stopLossType`, `clearStopLoss`, `clearTakeProfit` |
+| `get_portfolio` | View positions, P&L, or order status | `view` (positions/pnl/order), `orderId` or `referenceId` |
 | `get_trade_history` | Get closed trade history | `minDate` (YYYY-MM-DD), `page`, `pageSize` |
 | `search_people` | Search/discover traders | `action` (search/lookup), `period`, filters |
 | `get_user_info` | Get user portfolio, gain, trade info | `view` (portfolio/tradeinfo/gain/daily_gain/copiers), `username` |
 | `manage_watchlists` | Full watchlist CRUD | `action` (list/get/create/delete/rename/add_items/remove_items/...), params per action |
 | `get_discovery` | Curated lists or recommendations | `type` (curated_lists/recommendations), `count` |
-| `get_feeds` | Read instrument or user feeds | `type` (instrument/user), `id`, `take`, `offset` |
-| `create_post` | Create a post or comment | `action` (post/comment), `message`, `owner`/`postId` |
-| `manage_agent_portfolios` | Agent portfolio CRUD + tokens | `action` (list/create/delete/create_token/revoke_token/update_token), params per action |
+| `manage_agent_portfolios` | Agent portfolio CRUD + tokens | `action` (list/list_scopes/create/delete/create_token/revoke_token/update_token), `agentPortfolioName`, `investmentAmountInUsd`, `userTokenName`, `scopeNames`, `ipsWhitelist`, `expiresAt` |
+
+> **Removed:** `get_feeds` and `create_post` — eToro removed the social feed endpoints from the Public API.
 
 ---
 
@@ -642,12 +688,15 @@ eToro API keys are **environment-specific** — you choose Demo or Real when gen
 
 | Category | Demo Path | Real Path |
 |----------|-----------|-----------|
-| Trading execution | `/trading/execution/demo/...` | `/trading/execution/...` |
-| Portfolio | `/trading/info/demo/portfolio` | `/trading/info/portfolio` |
-| P&L | `/trading/info/demo/pnl` | `/trading/info/real/pnl` |
-| Order info | `/trading/info/demo/orders/{id}` | `/trading/info/real/orders/{id}` |
+| Open / cancel orders (v2) | `/api/v2/trading/execution/demo/orders` | `/api/v2/trading/execution/orders` |
+| Order lookup (v2) | `/api/v2/trading/info/demo/orders:lookup` | `/api/v2/trading/info/orders:lookup` |
+| Modify SL/TP (v2) | `/api/v2/trading/demo/positions/{id}` | `/api/v2/trading/positions/{id}` |
+| Close position (v1) | `/api/v1/trading/execution/demo/market-close-orders/...` | `/api/v1/trading/execution/market-close-orders/...` |
+| Portfolio | `/api/v1/trading/info/demo/portfolio` | `/api/v1/trading/info/portfolio` |
+| P&L | `/api/v1/trading/info/demo/pnl` | `/api/v1/trading/info/real/pnl` |
+| Trade history | `/api/v1/trading/info/trade/demo/history` | `/api/v1/trading/info/trade/history` |
 
-Market data, social, watchlists, feeds, and discovery endpoints are **shared** — they work the same regardless of environment.
+Market data, social, watchlists, discovery, and agent portfolio endpoints are **shared** — they work the same regardless of environment.
 
 If there's a key/environment mismatch (e.g., a demo key with `--environment real`), the eToro API returns an authentication error. The server never blocks requests — it routes to the configured paths and passes through whatever eToro returns.
 
@@ -658,7 +707,7 @@ The eToro API enforces rate limits on a **rolling 1-minute window**:
 | Limit | Operations |
 |-------|-----------|
 | **60 req/min** | GET — market data, portfolio queries, social, watchlist reads |
-| **20 req/min** | Write — trade execution, watchlist mutations, posts |
+| **20 req/min** | Write — trade execution, watchlist mutations |
 
 The client proactively tracks request timestamps and waits when a bucket is full. If the server still returns HTTP 429, it retries with exponential backoff (max 3 retries).
 
@@ -690,8 +739,8 @@ MCP tool handlers never throw. On failure, they return `{ isError: true, content
 
 | Status | Meaning | Resolution |
 |--------|---------|------------|
-| 401 | Invalid or expired API keys | Regenerate keys in eToro Settings |
-| 403 | Insufficient permissions | Ensure key has Read+Write for trading |
+| 401 | Invalid or expired keys | Check the public and private keys are not swapped and were copied in full (use the copy icon); regenerate in eToro Settings if needed |
+| 403 | Insufficient permissions or feature not enabled | Ensure the key has Read+Write for trading; some features (e.g. agent portfolios) must be enabled on your account |
 | 429 | Rate limit exceeded | Wait and retry (automatic) |
 | 400 | Invalid request parameters | Check parameter values and types |
 
@@ -716,7 +765,7 @@ npx vitest run tests/unit/utils/cache.test.ts
 
 ### Integration tests
 
-Copy `.env.example` to `.env`, fill in your API keys, and run:
+Copy `.env.example` to `.env`, fill in your **demo** public and private keys, and run (the trading tests open and close a small $50 BTC position and place/cancel a pending order on your demo account):
 
 ```bash
 cp .env.example .env

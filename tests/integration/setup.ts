@@ -7,16 +7,18 @@ import type { EtoroConfig } from "../../src/types/config.js";
 config();
 
 export function getTestConfig(): EtoroConfig | null {
-  const apiKey = process.env.ETORO_API_KEY;
-  const userKey = process.env.ETORO_USER_KEY;
+  // eToro "public key" -> x-api-key, "private key" -> x-user-key.
+  // Deprecated ETORO_API_KEY / ETORO_USER_KEY are still accepted.
+  const publicKey = process.env.ETORO_PUBLIC_KEY ?? process.env.ETORO_API_KEY;
+  const privateKey = process.env.ETORO_PRIVATE_KEY ?? process.env.ETORO_USER_KEY;
 
-  if (!apiKey || !userKey) {
+  if (!publicKey || !privateKey) {
     return null;
   }
 
   return {
-    apiKey,
-    userKey,
+    publicKey,
+    privateKey,
     environment: (process.env.ETORO_ENVIRONMENT as "demo" | "real") ?? "demo",
   };
 }
@@ -34,8 +36,17 @@ export function createTestClient(): { client: EtoroClient; paths: PathResolver }
 export function skipIfNoCredentials() {
   const testConfig = getTestConfig();
   if (!testConfig) {
-    console.log("⏭ Skipping integration tests: ETORO_API_KEY and ETORO_USER_KEY not set in .env");
+    console.log("⏭ Skipping integration tests: ETORO_PUBLIC_KEY and ETORO_PRIVATE_KEY not set in .env");
     return true;
   }
   return false;
+}
+
+/** Parse the JSON payload of an MCP tool result, failing loudly on tool errors. */
+export function toolJson<T = Record<string, unknown>>(result: unknown): T {
+  const r = result as { isError?: boolean; content: Array<{ text: string }> };
+  if (r.isError) throw new Error(r.content[0].text);
+  const text = r.content[0].text;
+  // Empty API responses serialize to undefined text
+  return (text === undefined ? undefined : JSON.parse(text)) as T;
 }

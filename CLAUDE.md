@@ -27,6 +27,15 @@ Partial changes (e.g. fixing the MCP tool but not the CLI, or updating code but 
 - If no issue exists for the work, create one first.
 - Rebase on main if the PR has merge conflicts before requesting review.
 
+
+## Releases
+
+Merging to `main` publishes to npm automatically (`.github/workflows/publish.yml`, npm trusted publishing):
+
+- **Default — patch:** if `package.json`'s version is already on npm, the workflow runs `npm version patch`, commits `chore: release vX.Y.Z`, publishes, and pushes the commit and tag.
+- **Deliberate minor/major:** set the version in the PR itself (`npm version 2.0.0 --no-git-tag-version`, commit `package.json` + `package-lock.json`). Because that version isn't on npm yet, the workflow publishes it as-is, tags `vX.Y.Z`, and creates a GitHub Release with generated notes.
+- Breaking changes (removed/renamed MCP tools, changed tool params or CLI flags) **must** bump the major version this way — otherwise they ship as a patch.
+- The MCP server reports the `package.json` version to clients (`src/server.ts`), so no other file needs a version bump.
 ## Releases
 
 Every merge to `main` triggers `.github/workflows/publish.yml`, which bumps the patch version, publishes to npm, then pushes the `chore: release vX.Y.Z` commit and tag (only after a successful publish).
@@ -35,7 +44,7 @@ Publishing uses **npm trusted publishing (OIDC)** — there is no `NPM_TOKEN` se
 
 ## Project Overview
 
-MCP server and CLI for the eToro Public API. Provides 19 MCP tools and a full CLI covering trading execution, portfolio management, market data, social/copy trading, watchlists, feeds, discovery, and agent portfolios. Two entry points: `src/index.ts` (MCP via stdio) and `src/cli.ts` (CLI).
+MCP server and CLI for the eToro Public API. Provides 17 MCP tools and a full CLI covering trading execution, portfolio management, market data, social/copy trading, watchlists, discovery, and agent portfolios. Two entry points: `src/index.ts` (MCP via stdio) and `src/cli.ts` (CLI).
 
 ## Tech Stack
 
@@ -48,7 +57,7 @@ MCP server and CLI for the eToro Public API. Provides 19 MCP tools and a full CL
 
 ### Known gaps
 
-- **`src/cli.ts` has partial coverage.** Unit tests exercise a representative sample of CLI commands (help, identity, market search, unknown-subcommand error, missing-required-arg error, table-output fallback) rather than every one of the ~15 command groups (portfolio, trading, watchlists, agent-portfolios, social, feeds, discovery, etc.). This is an accepted, documented scope boundary — not a defect — and is the main reason the overall branch-coverage threshold sits at 65% rather than higher.
+- **`src/cli.ts` has partial coverage.** Unit tests exercise a representative sample of CLI commands (help, identity, market search, the trade/portfolio-order/watchlist/agent-portfolio commands, unknown-subcommand error, missing-required-arg error, table-output fallback) rather than every command in every group (market, portfolio, social, discovery, etc.). This is an accepted, documented scope boundary — not a defect — and is the main reason the overall branch-coverage threshold sits at 65% rather than higher.
 
 ## Commands
 
@@ -64,7 +73,7 @@ npm run lint           # eslint
 ```
 
 Run a single test file: `npx vitest run tests/unit/utils/cache.test.ts`
-Run integration tests (requires `.env` with API keys): `npx vitest run tests/integration/`
+Run integration tests (requires `.env` with demo public/private keys): `npx vitest run tests/integration/` — the trading suite opens and closes a small demo BTC position and places/cancels a pending order (with an `afterAll` cleanup).
 
 ## Architecture
 
@@ -75,22 +84,27 @@ src/
   server.ts             # Creates McpServer, wires all tool registrations
   client.ts             # EtoroClient — fetch wrapper with auth headers, rate limiting, retry on 429
   config.ts             # Loads config from env vars + CLI args (CLI wins), validates with Zod
+                        #   + deprecated ETORO_API_KEY/ETORO_USER_KEY (--api-key/--user-key) fallbacks with a stderr warning
   tools/
     identity.ts         # get_identity
     market-data.ts      # search_instruments, get_instruments, get_rates, get_candles, get_reference_data, get_market_status
                         #   + enrichWithNames() — cross-references instrument metadata into responses
                         #   + flattenCandles() — unwraps nested candle response, defaults null volume to 0
-    trading.ts          # open_order, close_position, manage_order
-    portfolio.ts        # get_portfolio, get_trade_history
+    trading.ts          # open_order (v2 orders), close_position (v1), manage_order (cancel / cancel close / update SL/TP)
+                        #   + buildOrderRequest(), buildUpdatePositionRequest(), buildClosePositionBody() — shared with CLI
+    portfolio.ts        # get_portfolio (order view uses v2 orders:lookup), get_trade_history
+                        #   + orderLookupParams() — orderId XOR referenceId
                         #   + flattenPnl() — flattens clientPortfolio into TotalEquity/TotalPnL/Cash
                         #   + flattenPositions() — extracts positions array, promotes nested P&L fields
     social.ts           # search_people, get_user_info
     watchlists.ts       # manage_watchlists (15 endpoints multiplexed via action param)
+                        #   + toWatchlistItems() — "1,2" -> [{ itemId, itemType: "Instrument" }]
     discovery.ts        # get_discovery
-    feeds.ts            # get_feeds, create_post
-    agent-portfolios.ts # manage_agent_portfolios (multiplexed via action param)
+    agent-portfolios.ts # manage_agent_portfolios (multiplexed via action param; create/token create+update use v2)
+                        #   + runAgentPortfolioAction() — shared with CLI
   types/
-    api.ts              # Zod schemas for eToro API request/response shapes (PascalCase for trading)
+    api.ts              # Zod schemas for request bodies: v2 order input (with cross-field rules), position update,
+                        #   close position, watchlist items, v2 agent portfolio/token requests; formatIssues()
     config.ts           # Config Zod schema + types
     errors.ts           # EtoroApiError class
   utils/
@@ -105,8 +119,9 @@ src/
 
 - **Tool registration:** Each tool group file exports a `registerXxxTools(server, client, paths)` function. `server.ts` calls all of them.
 - **CLI parity:** Every MCP tool must have a corresponding CLI command in `src/cli.ts`. Both must use the same underlying client calls and response processing (flattening, enrichment).
-- **Demo vs Real routing:** `PathResolver` encapsulates the asymmetric path patterns. Trading execution uses `/demo/` prefix for demo but no prefix for real. Portfolio uses `/demo/` for demo but no segment for real. PnL and order info use `/demo/` for demo and `/real/` for real. The environment is set via config, not per-request.
-- **Multiplexed tools:** High-endpoint-count categories (watchlists: 15 endpoints, agent portfolios: 6) are collapsed into single MCP tools with an `action` enum parameter.
+- **Demo vs Real routing:** `PathResolver` encapsulates the asymmetric path patterns (see the path asymmetry table below). The environment is set via config, not per-request.
+- **Shared request builders:** Validation and body construction for orders, SL/TP updates, closes, watchlist items and agent portfolios live in exported helpers (`buildOrderRequest`, `toWatchlistItems`, `runAgentPortfolioAction`, …) that both the MCP tool and the CLI call. Don't build these bodies inline in `cli.ts`.
+- **Multiplexed tools:** High-endpoint-count categories (watchlists: 15 endpoints, agent portfolios: 7) are collapsed into single MCP tools with an `action` enum parameter.
 - **Error handling:** Every tool handler wraps in try/catch and returns `errorContent(...)` on failure — never throws.
 - **Caching:** Reference data (instrument types, exchanges, industries) cached 24h. Instrument metadata cached 1h. Trading/portfolio/rates never cached.
 - **Response flattening:** The eToro API returns nested/wrapped objects. Helper functions (`flattenCandles`, `flattenPnl`, `flattenPositions`) unwrap these before returning to the user. Both MCP tools and CLI must apply the same flattening.
@@ -128,9 +143,11 @@ Config is loaded from environment variables with optional CLI argument overrides
 
 | Config | Env Var | CLI Arg | Required | Default |
 |--------|---------|---------|----------|---------|
-| API Key | `ETORO_API_KEY` | `--api-key` | Yes | — |
-| User Key | `ETORO_USER_KEY` | `--user-key` | Yes | — |
+| Public key | `ETORO_PUBLIC_KEY` | `--public-key` | Yes | — |
+| Private key | `ETORO_PRIVATE_KEY` | `--private-key` | Yes | — |
 | Environment | `ETORO_ENVIRONMENT` | `--environment` | No | `demo` |
+
+eToro's UI calls the two credentials **public key** (→ `x-api-key` header) and **private key** (→ `x-user-key` header). The legacy env vars `ETORO_API_KEY` / `ETORO_USER_KEY` and flags `--api-key` / `--user-key` are still accepted as deprecated fallbacks (new names win; a warning is written to stderr).
 
 eToro API keys are environment-specific (you choose Demo or Real when generating). The server routes to demo or real API paths based on the configured environment. If there's a key/environment mismatch, the eToro API returns the error.
 
@@ -142,8 +159,8 @@ eToro API keys are environment-specific (you choose Demo or Real when generating
 
 | Header | Source |
 |--------|--------|
-| `x-api-key` | Config `apiKey` |
-| `x-user-key` | Config `userKey` |
+| `x-api-key` | Config `publicKey` (eToro "public key") |
+| `x-user-key` | Config `privateKey` (eToro "private key") |
 | `x-request-id` | `crypto.randomUUID()` per request |
 
 ### Rate limits (rolling 1-minute window)
@@ -156,10 +173,15 @@ eToro API keys are environment-specific (you choose Demo or Real when generating
 
 | Category | Demo | Real |
 |----------|------|------|
-| Trading execution | `/trading/execution/demo/{subpath}` | `/trading/execution/{subpath}` |
-| Portfolio | `/trading/info/demo/portfolio` | `/trading/info/portfolio` |
-| PnL | `/trading/info/demo/pnl` | `/trading/info/real/pnl` |
-| Order info | `/trading/info/demo/orders/{id}` | `/trading/info/real/orders/{id}` |
+| Open / cancel orders (v2) | `/api/v2/trading/execution/demo/orders[/{orderId}]` | `/api/v2/trading/execution/orders[/{orderId}]` |
+| Order lookup (v2) | `/api/v2/trading/info/demo/orders:lookup` | `/api/v2/trading/info/orders:lookup` |
+| Position SL/TP update (v2) | `/api/v2/trading/demo/positions/{id}` | `/api/v2/trading/positions/{id}` |
+| Close position / cancel close (v1) | `/api/v1/trading/execution/demo/market-close-orders/...` | `/api/v1/trading/execution/market-close-orders/...` |
+| Portfolio | `/api/v1/trading/info/demo/portfolio` | `/api/v1/trading/info/portfolio` |
+| PnL | `/api/v1/trading/info/demo/pnl` | `/api/v1/trading/info/real/pnl` |
+| Trade history | `/api/v1/trading/info/trade/demo/history` | `/api/v1/trading/info/trade/history` |
+
+Agent portfolios: list / delete / revoke token on `/api/v1/agent-portfolios…`; create, create token, update token and scopes on `/api/v2/agent-portfolios…`.
 
 ### API response conventions
 
@@ -177,14 +199,21 @@ eToro API keys are environment-specific (you choose Demo or Real when generating
 | Stock industries | `{ stocksIndustries: [...] }` | — |
 
 **Request body conventions:**
-- **Trading request bodies:** PascalCase fields (`InstrumentID`, `IsBuy`, `Leverage`, `Amount`)
-- **Feed request bodies:** camelCase fields (`message`, `owner`, `tags`, `mentions`)
-- **Pagination varies:** `pageNumber`/`pageSize` (search), `page`/`pageSize` (people), `take`/`offset` (feeds)
+- **v2 order body:** camelCase — `action: "open"` (only value supported), `transaction` (`buy`/`sellShort`), exactly one of `instrumentId`/`symbol`, exactly one of `amount`/`units`, `orderType` (`mkt`/`mit`/`limitIOC`), `triggerRate` (mit only), `limitRate` (limitIOC only), `stopLossRate` (required for leverage>1, sellShort, trailing), `takeProfitRate`, `stopLossType` (`fixed`/`trailing`). Response `{ token, orderId, referenceId }` = accepted, not executed. `x-request-id` doubles as the idempotency key and comes back as `referenceId`.
+- **Order lifecycle:** poll `orders:lookup` — `status.id` 3 Filled / 5 PartiallyFilled / 4 Rejected / 7 Canceled; 1, 2, 11, 12 in flight. A freshly placed order can briefly return "Order category … not found". Only pending orders (11/12) can be cancelled; cancellation is async.
+- **v1 close body:** PascalCase `{ InstrumentId, UnitsToDeduct? }` (lowercase "d").
+- **v2 position update body:** `{ stopLossRate?, takeProfitRate?, stopLossType?, clearStopLoss?, clearTakeProfit? }` — at least one required.
+- **Watchlists:** create/create-as-default take `?name=`, rename is `PUT /watchlists/{id}?newName=`, rank is `PUT /watchlists/rank/{id}?newRank=`; item bodies are `[{ itemId, itemType: "Instrument" }]`.
+- **Pagination varies:** `pageNumber`/`pageSize` (search), `page`/`pageSize` (people, trade history)
 - **Trade history** requires `minDate` query param in `YYYY-MM-DD` format
 
 ### Known API limitations
 
-- **No position SL/TP modification.** The eToro Public API does not support modifying stop loss or take profit on existing positions. The endpoint exists in eToro's internal session API (`PUT /sapi/trade-{mode}/positions/{id}`) but is not exposed in the public API. The only workaround is close + reopen.
+- **v1 open/limit order endpoints were removed** (`market-open-orders/by-amount|by-units`, `limit-orders`, and v1 order-info lookups). Use the v2 unified orders endpoint; old "limit orders" map to `orderType: "mit"` + `triggerRate`.
+- **Social feeds were removed** (`/feeds/*`, `/reactions/{id}/comment`) — there is no replacement in the Public API.
+- **Agent portfolios require account enablement** — otherwise the API returns 403 "agent portfolio feature is not enabled".
+- **Search `fields` param:** the spec marks `fields` as required on `/market-data/search`, but the live API still accepts requests without it (verified by integration tests).
+- **Source of truth:** the OpenAPI spec at `https://api-portal.etoro.com/api-reference/openapi.json` (needs a browser User-Agent — Cloudflare blocks plain curl) and the changelog at `https://api-portal.etoro.com/core/changelog.md`.
 - **No free-text search.** The `searchText` parameter is ignored. Use `InternalSymbolFull` for server-side symbol filtering, or fetch + filter client-side for name search.
 - **Instrument IDs are not stable.** Do not hardcode instrument IDs — always use `search_instruments` to discover IDs at runtime.
 - **No batch instrument lookup.** The `/market-data/instruments` endpoint only supports one instrument ID per request. `fetchInstrumentsBatch()` transparently fans out multiple IDs into individual requests with 100ms delay between each, merging the results. This is rate-limit aware via the existing sliding-window tracker.
@@ -208,8 +237,8 @@ Changes must be reflected across all documentation:
       "command": "node",
       "args": ["dist/index.js"],
       "env": {
-        "ETORO_API_KEY": "your-api-key",
-        "ETORO_USER_KEY": "your-user-key",
+        "ETORO_PUBLIC_KEY": "your-public-key",
+        "ETORO_PRIVATE_KEY": "your-private-key",
         "ETORO_ENVIRONMENT": "demo"
       }
     }

@@ -9,8 +9,8 @@ const UUID_REGEX =
 
 function makeConfig(overrides?: Partial<EtoroConfig>): EtoroConfig {
   return {
-    apiKey: "test-api-key",
-    userKey: "test-user-key",
+    publicKey: "test-api-key",
+    privateKey: "test-user-key",
     environment: "demo",
     ...overrides,
   };
@@ -173,6 +173,28 @@ describe("EtoroClient", () => {
       const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
       expect(init.method).toBe("PUT");
       expect(init.body).toBe(JSON.stringify(body));
+    });
+
+    it("PUT sends query params when provided (e.g. watchlist rename ?newName=)", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ updated: true }));
+
+      await client.put("/api/v1/watchlists/1", undefined, { newName: "Tech Stocks", skip: undefined });
+
+      const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+      const parsed = new URL(url);
+      expect(init.method).toBe("PUT");
+      expect(parsed.searchParams.get("newName")).toBe("Tech Stocks");
+      expect(parsed.searchParams.has("skip")).toBe(false);
+    });
+
+    it("POST sends query params when provided (e.g. watchlist create ?name=)", async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ id: "wl" }));
+
+      await client.post("/api/v1/watchlists", undefined, { name: "Crypto" });
+
+      const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+      expect(init.method).toBe("POST");
+      expect(new URL(url).searchParams.get("name")).toBe("Crypto");
     });
 
     it("DELETE sends JSON body when provided", async () => {
@@ -436,7 +458,7 @@ describe("EtoroClient", () => {
   describe("getRateLimitStatus", () => {
     it("returns the status of all rate-limit buckets", () => {
       const client = new EtoroClient(
-        { apiKey: "k", userKey: "u", environment: "demo" },
+        { publicKey: "k", privateKey: "u", environment: "demo" },
         { fetchFn: vi.fn() as unknown as typeof fetch },
       );
       const status = client.getRateLimitStatus();
@@ -452,7 +474,7 @@ describe("EtoroClient", () => {
       );
       const stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       const client = new EtoroClient(
-        { apiKey: "k", userKey: "u", environment: "demo" },
+        { publicKey: "k", privateKey: "u", environment: "demo" },
         { fetchFn: mockFetch as unknown as typeof fetch, verbose: true },
       );
 

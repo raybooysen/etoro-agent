@@ -1,129 +1,166 @@
 import { describe, it, expect } from "vitest";
 import {
-  OpenOrderByAmountSchema,
-  OpenOrderByUnitsSchema,
+  OrderInputSchema,
+  UpdatePositionSchema,
   ClosePositionSchema,
-  LimitOrderSchema,
-  CreatePostSchema,
-  CreateCommentSchema,
-  CreateWatchlistSchema,
+  WatchlistItemSchema,
   CreateAgentPortfolioSchema,
+  CreateUserTokenSchema,
+  UpdateUserTokenSchema,
+  formatIssues,
 } from "../../../src/types/api.js";
 
-describe("OpenOrderByAmountSchema", () => {
-  const valid = { InstrumentID: 1, IsBuy: true, Leverage: 1, Amount: 100 };
+describe("OrderInputSchema", () => {
+  const base = { transaction: "buy" as const, instrumentId: 1001, amount: 100 };
 
-  it("accepts valid order", () => {
-    expect(OpenOrderByAmountSchema.parse(valid)).toEqual(valid);
+  it("accepts a minimal market order by amount", () => {
+    expect(OrderInputSchema.safeParse(base).success).toBe(true);
   });
 
-  it("accepts optional fields", () => {
-    const full = { ...valid, StopLossRate: 50, TakeProfitRate: 200, IsTslEnabled: true, IsNoStopLoss: false, IsNoTakeProfit: false };
-    expect(OpenOrderByAmountSchema.parse(full)).toEqual(full);
+  it("accepts an order by symbol and units", () => {
+    expect(OrderInputSchema.safeParse({ transaction: "buy", symbol: "AAPL", units: 2 }).success).toBe(true);
   });
 
-  it("rejects negative Amount", () => {
-    expect(() => OpenOrderByAmountSchema.parse({ ...valid, Amount: -1 })).toThrow();
+  it("rejects both instrumentId and symbol", () => {
+    const r = OrderInputSchema.safeParse({ ...base, symbol: "AAPL" });
+    expect(r.success).toBe(false);
+    expect(formatIssues(r.error!)).toContain("exactly one of instrumentId or symbol");
   });
 
-  it("rejects non-integer InstrumentID", () => {
-    expect(() => OpenOrderByAmountSchema.parse({ ...valid, InstrumentID: 1.5 })).toThrow();
+  it("rejects neither instrumentId nor symbol", () => {
+    const r = OrderInputSchema.safeParse({ transaction: "buy", amount: 100 });
+    expect(r.success).toBe(false);
+  });
+
+  it("rejects both amount and units", () => {
+    const r = OrderInputSchema.safeParse({ ...base, units: 1 });
+    expect(formatIssues(r.error!)).toContain("exactly one of amount or units");
+  });
+
+  it("rejects neither amount nor units", () => {
+    const r = OrderInputSchema.safeParse({ transaction: "buy", instrumentId: 1 });
+    expect(r.success).toBe(false);
+  });
+
+  it("requires triggerRate for mit and rejects it otherwise", () => {
+    expect(OrderInputSchema.safeParse({ ...base, orderType: "mit" }).success).toBe(false);
+    expect(OrderInputSchema.safeParse({ ...base, orderType: "mit", triggerRate: 150 }).success).toBe(true);
+    expect(OrderInputSchema.safeParse({ ...base, triggerRate: 150 }).success).toBe(false);
+  });
+
+  it("requires limitRate for limitIOC and rejects it otherwise", () => {
+    expect(OrderInputSchema.safeParse({ ...base, orderType: "limitIOC" }).success).toBe(false);
+    expect(OrderInputSchema.safeParse({ ...base, orderType: "limitIOC", limitRate: 150 }).success).toBe(true);
+    expect(OrderInputSchema.safeParse({ ...base, orderType: "mkt", limitRate: 150 }).success).toBe(false);
+  });
+
+  it("requires stopLossRate when leverage > 1", () => {
+    const r = OrderInputSchema.safeParse({ ...base, leverage: 2 });
+    expect(formatIssues(r.error!)).toContain("stopLossRate is required when leverage");
+    expect(OrderInputSchema.safeParse({ ...base, leverage: 2, stopLossRate: 90 }).success).toBe(true);
+  });
+
+  it("requires stopLossRate for sellShort", () => {
+    const r = OrderInputSchema.safeParse({ ...base, transaction: "sellShort" });
+    expect(formatIssues(r.error!)).toContain("sellShort");
+  });
+
+  it("requires stopLossRate for trailing stops", () => {
+    expect(OrderInputSchema.safeParse({ ...base, stopLossType: "trailing" }).success).toBe(false);
+    expect(OrderInputSchema.safeParse({ ...base, stopLossType: "trailing", stopLossRate: 90 }).success).toBe(true);
+  });
+
+  it("rejects unknown transaction values", () => {
+    expect(OrderInputSchema.safeParse({ ...base, transaction: "sell" }).success).toBe(false);
   });
 });
 
-describe("OpenOrderByUnitsSchema", () => {
-  const valid = { InstrumentID: 1, IsBuy: false, Leverage: 2, AmountInUnits: 5 };
-
-  it("accepts valid order", () => {
-    expect(OpenOrderByUnitsSchema.parse(valid)).toEqual(valid);
+describe("UpdatePositionSchema", () => {
+  it("accepts a stop loss update", () => {
+    expect(UpdatePositionSchema.safeParse({ stopLossRate: 90 }).success).toBe(true);
   });
 
-  it("rejects zero AmountInUnits", () => {
-    expect(() => OpenOrderByUnitsSchema.parse({ ...valid, AmountInUnits: 0 })).toThrow();
+  it("accepts clearing take profit", () => {
+    expect(UpdatePositionSchema.safeParse({ clearTakeProfit: true }).success).toBe(true);
+  });
+
+  it("rejects an empty update", () => {
+    const r = UpdatePositionSchema.safeParse({});
+    expect(formatIssues(r.error!)).toContain("at least one");
+  });
+
+  it("rejects setting and clearing stop loss together", () => {
+    expect(UpdatePositionSchema.safeParse({ stopLossRate: 90, clearStopLoss: true }).success).toBe(false);
+  });
+
+  it("rejects setting and clearing take profit together", () => {
+    expect(UpdatePositionSchema.safeParse({ takeProfitRate: 90, clearTakeProfit: true }).success).toBe(false);
   });
 });
 
 describe("ClosePositionSchema", () => {
-  it("accepts empty object", () => {
-    expect(ClosePositionSchema.parse({})).toEqual({});
+  it("requires InstrumentId", () => {
+    expect(ClosePositionSchema.safeParse({}).success).toBe(false);
+    expect(ClosePositionSchema.safeParse({ InstrumentId: 18 }).success).toBe(true);
   });
 
-  it("accepts InstrumentID only", () => {
-    expect(ClosePositionSchema.parse({ InstrumentID: 42 })).toEqual({ InstrumentID: 42 });
-  });
-
-  it("accepts UnitsToDeduct only", () => {
-    expect(ClosePositionSchema.parse({ UnitsToDeduct: 10 })).toEqual({ UnitsToDeduct: 10 });
+  it("accepts UnitsToDeduct for partial close", () => {
+    expect(ClosePositionSchema.safeParse({ InstrumentId: 18, UnitsToDeduct: 0.5 }).success).toBe(true);
   });
 });
 
-describe("LimitOrderSchema", () => {
-  const valid = { InstrumentID: 1, IsBuy: true, Leverage: 1, Rate: 150 };
-
-  it("accepts valid limit order", () => {
-    expect(LimitOrderSchema.parse(valid)).toEqual(valid);
+describe("WatchlistItemSchema", () => {
+  it("accepts an instrument item", () => {
+    expect(WatchlistItemSchema.safeParse({ itemId: 1001, itemType: "Instrument" }).success).toBe(true);
   });
 
-  it("accepts with Amount", () => {
-    expect(LimitOrderSchema.parse({ ...valid, Amount: 100 })).toEqual({ ...valid, Amount: 100 });
-  });
-
-  it("accepts with AmountInUnits", () => {
-    expect(LimitOrderSchema.parse({ ...valid, AmountInUnits: 5 })).toEqual({ ...valid, AmountInUnits: 5 });
-  });
-
-  it("rejects missing Rate", () => {
-    expect(() => LimitOrderSchema.parse({ InstrumentID: 1, IsBuy: true, Leverage: 1 })).toThrow();
-  });
-});
-
-describe("CreatePostSchema", () => {
-  it("accepts valid post", () => {
-    const post = { message: "Hello", owner: 1 };
-    expect(CreatePostSchema.parse(post)).toEqual(post);
-  });
-
-  it("accepts optional tags and mentions", () => {
-    const post = { message: "Hi", owner: 1, tags: ["stock"], mentions: [2, 3] };
-    expect(CreatePostSchema.parse(post)).toEqual(post);
-  });
-
-  it("rejects empty message", () => {
-    expect(() => CreatePostSchema.parse({ message: "", owner: 1 })).toThrow();
-  });
-});
-
-describe("CreateCommentSchema", () => {
-  it("accepts valid comment", () => {
-    expect(CreateCommentSchema.parse({ message: "Nice" })).toEqual({ message: "Nice" });
-  });
-
-  it("rejects empty message", () => {
-    expect(() => CreateCommentSchema.parse({ message: "" })).toThrow();
-  });
-});
-
-describe("CreateWatchlistSchema", () => {
-  it("accepts valid watchlist", () => {
-    expect(CreateWatchlistSchema.parse({ name: "My List" })).toEqual({ name: "My List" });
-  });
-
-  it("rejects empty name", () => {
-    expect(() => CreateWatchlistSchema.parse({ name: "" })).toThrow();
+  it("requires itemType", () => {
+    expect(WatchlistItemSchema.safeParse({ itemId: 1001 }).success).toBe(false);
   });
 });
 
 describe("CreateAgentPortfolioSchema", () => {
-  it("accepts name only", () => {
-    expect(CreateAgentPortfolioSchema.parse({ name: "Portfolio" })).toEqual({ name: "Portfolio" });
+  const valid = {
+    investmentAmountInUsd: 1000,
+    agentPortfolioName: "MyAgent1",
+    userTokenName: "bot",
+    scopeNames: ["etoro-public:demo:read"],
+  };
+
+  it("accepts a valid request", () => {
+    expect(CreateAgentPortfolioSchema.safeParse(valid).success).toBe(true);
   });
 
-  it("accepts name and description", () => {
-    const data = { name: "P", description: "desc" };
-    expect(CreateAgentPortfolioSchema.parse(data)).toEqual(data);
+  it("enforces the 6-10 character name length", () => {
+    expect(CreateAgentPortfolioSchema.safeParse({ ...valid, agentPortfolioName: "abc" }).success).toBe(false);
+    expect(CreateAgentPortfolioSchema.safeParse({ ...valid, agentPortfolioName: "abcdefghijk" }).success).toBe(false);
   });
 
-  it("rejects empty name", () => {
-    expect(() => CreateAgentPortfolioSchema.parse({ name: "" })).toThrow();
+  it("requires at least one scope", () => {
+    expect(CreateAgentPortfolioSchema.safeParse({ ...valid, scopeNames: [] }).success).toBe(false);
+  });
+});
+
+describe("CreateUserTokenSchema", () => {
+  it("requires userTokenName and scopeNames", () => {
+    expect(CreateUserTokenSchema.safeParse({ userTokenName: "t" }).success).toBe(false);
+    expect(CreateUserTokenSchema.safeParse({ userTokenName: "t", scopeNames: ["s"] }).success).toBe(true);
+  });
+});
+
+describe("UpdateUserTokenSchema", () => {
+  it("rejects an empty update", () => {
+    expect(UpdateUserTokenSchema.safeParse({}).success).toBe(false);
+  });
+
+  it("accepts a scope update", () => {
+    expect(UpdateUserTokenSchema.safeParse({ scopeNames: ["s"] }).success).toBe(true);
+  });
+});
+
+describe("formatIssues", () => {
+  it("prefixes field-level issues with their path", () => {
+    const r = ClosePositionSchema.safeParse({ InstrumentId: "x" });
+    expect(formatIssues(r.error!)).toMatch(/^InstrumentId: /);
   });
 });

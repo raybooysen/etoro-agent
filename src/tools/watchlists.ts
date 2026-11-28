@@ -3,6 +3,19 @@ import { z } from "zod";
 import { EtoroClient } from "../client.js";
 import type { PathResolver } from "../utils/path-resolver.js";
 import { jsonContent, errorContent } from "../utils/formatters.js";
+import type { WatchlistItem } from "../types/api.js";
+
+/**
+ * Convert a comma-separated list of instrument IDs into watchlist item objects,
+ * as required by the add/remove items endpoints: [{ itemId, itemType: "Instrument" }].
+ */
+export function toWatchlistItems(instrumentIds: string): WatchlistItem[] {
+  return instrumentIds
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((id) => ({ itemId: Number(id), itemType: "Instrument" }));
+}
 
 export function registerWatchlistTools(
   server: McpServer,
@@ -42,7 +55,7 @@ export function registerWatchlistTools(
           }
           case "create": {
             if (!args.name) return errorContent("name is required for create");
-            const result = await client.post(paths.watchlists(), { name: args.name });
+            const result = await client.post(paths.watchlists(), undefined, { name: args.name });
             return jsonContent(result);
           }
           case "delete": {
@@ -53,29 +66,35 @@ export function registerWatchlistTools(
           case "rename": {
             if (!args.watchlistId || !args.name) return errorContent("watchlistId and name are required for rename");
             const result = await client.put(
-              paths.watchlists(`${args.watchlistId}/rename`),
-              { name: args.name },
+              paths.watchlists(args.watchlistId),
+              undefined,
+              { newName: args.name },
             );
             return jsonContent(result);
           }
           case "rank": {
             if (!args.watchlistId || args.rank === undefined) return errorContent("watchlistId and rank are required");
             const result = await client.put(
-              paths.watchlists(`${args.watchlistId}/rank`),
-              { rank: args.rank },
+              paths.watchlists(`rank/${args.watchlistId}`),
+              undefined,
+              { newRank: args.rank },
             );
             return jsonContent(result);
           }
           case "add_items": {
             if (!args.watchlistId || !args.instrumentIds) return errorContent("watchlistId and instrumentIds are required");
-            const ids = args.instrumentIds.split(",").map(Number);
-            const result = await client.post(paths.watchlists(`${args.watchlistId}/items`), ids);
+            const result = await client.post(
+              paths.watchlists(`${args.watchlistId}/items`),
+              toWatchlistItems(args.instrumentIds),
+            );
             return jsonContent(result);
           }
           case "remove_items": {
             if (!args.watchlistId || !args.instrumentIds) return errorContent("watchlistId and instrumentIds are required");
-            const ids = args.instrumentIds.split(",").map(Number);
-            const result = await client.delete(paths.watchlists(`${args.watchlistId}/items`), ids);
+            const result = await client.delete(
+              paths.watchlists(`${args.watchlistId}/items`),
+              toWatchlistItems(args.instrumentIds),
+            );
             return jsonContent(result);
           }
           case "update_items": {
@@ -106,6 +125,7 @@ export function registerWatchlistTools(
             if (!args.name) return errorContent("name is required");
             const result = await client.post(
               paths.watchlists("newasdefault-watchlist"),
+              undefined,
               { name: args.name },
             );
             return jsonContent(result);

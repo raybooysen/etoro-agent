@@ -99,6 +99,20 @@ export function extractTradeHistoryItems(result: unknown): { items: unknown[]; w
   return { items: [], wrapper: null };
 }
 
+/**
+ * Build query params for the v2 order lookup endpoint.
+ * Exactly one of orderId or referenceId must be provided; returns undefined otherwise.
+ */
+export function orderLookupParams(
+  orderId?: number | string,
+  referenceId?: string,
+): Record<string, string> | undefined {
+  const hasOrder = orderId !== undefined && orderId !== "";
+  const hasRef = referenceId !== undefined && referenceId !== "";
+  if (hasOrder === hasRef) return undefined;
+  return hasOrder ? { orderId: String(orderId) } : { referenceId: referenceId as string };
+}
+
 export function registerPortfolioTools(
   server: McpServer,
   client: EtoroClient,
@@ -108,27 +122,19 @@ export function registerPortfolioTools(
     "get_portfolio",
     "Get portfolio data: positions, P&L summary, or specific order status",
     {
-      view: z.enum(["positions", "pnl", "order"]).describe("View type: 'positions' for full portfolio, 'pnl' for profit/loss summary, 'order' for specific order status"),
-      orderId: z.number().int().positive().optional().describe("Order ID (required when view is 'order')"),
+      view: z.enum(["positions", "pnl", "order"]).describe("View type: 'positions' for full portfolio, 'pnl' for profit/loss summary, 'order' for order status and resulting positions"),
+      orderId: z.number().int().positive().optional().describe("Order ID (view 'order': provide orderId or referenceId)"),
+      referenceId: z.string().optional().describe("Order reference ID returned by open_order (view 'order': provide orderId or referenceId)"),
     },
-    async ({ view, orderId }) => {
+    async ({ view, orderId, referenceId }) => {
       try {
-        let path: string;
-        switch (view) {
-          case "positions":
-            path = paths.portfolio();
-            break;
-          case "pnl":
-            path = paths.pnl();
-            break;
-          case "order":
-            if (orderId === undefined) {
-              return errorContent("orderId is required when view is 'order'");
-            }
-            path = paths.orderInfo(orderId);
-            break;
+        if (view === "order") {
+          const params = orderLookupParams(orderId, referenceId);
+          if (!params) return errorContent("Provide exactly one of orderId or referenceId when view is 'order'");
+          return jsonContent(await client.get(paths.orderLookup(), params));
         }
-        const result = await client.get(path);
+
+        const result = await client.get(view === "pnl" ? paths.pnl() : paths.portfolio());
         if (view === "pnl") {
           const pnl = flattenPnl(result) as Record<string, unknown>;
           // Enrich positions within pnl response
@@ -144,19 +150,16 @@ export function registerPortfolioTools(
           }
           return jsonContent(pnl);
         }
-        if (view === "positions") {
-          let positions = flattenPositions(result);
-          const ids = extractPositionIds(positions);
-          if (ids.length > 0) {
-            try {
-              positions = (await enrichWithNames(client, paths, ids.join(","), positions, instrumentCache)) as unknown[];
-            } catch {
-              // Enrichment is best-effort; return positions without names
-            }
+        let positions = flattenPositions(result);
+        const ids = extractPositionIds(positions);
+        if (ids.length > 0) {
+          try {
+            positions = (await enrichWithNames(client, paths, ids.join(","), positions, instrumentCache)) as unknown[];
+          } catch {
+            // Enrichment is best-effort; return positions without names
           }
-          return jsonContent(positions);
         }
-        return jsonContent(result);
+        return jsonContent(positions);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         return errorContent(`Failed to get portfolio: ${message}`);
