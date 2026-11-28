@@ -30,7 +30,7 @@ Partial changes (e.g. fixing the MCP tool but not the CLI, or updating code but 
 
 ## Releases
 
-Merging to `main` publishes to npm automatically (`.github/workflows/publish.yml`, npm trusted publishing):
+Merging to `main` publishes to npm automatically (`.github/workflows/publish.yml`, npm trusted publishing). The workflow first runs the full CI build (`ci.yml` via `workflow_call`: lint, build, tests on Node 22/24/26, coverage thresholds); the publish job `needs` it, so **a failed build fails the release and nothing is published**. `ci.yml` itself only triggers on pull requests — on `main` it runs solely as part of the release workflow.
 
 - **Default — patch:** if `package.json`'s version is already on npm, the workflow runs `npm version patch`, commits `chore: release vX.Y.Z`, publishes, and pushes the commit and tag.
 - **Deliberate minor/major:** set the version in the PR itself (`npm version 2.0.0 --no-git-tag-version`, commit `package.json` + `package-lock.json`). Because that version isn't on npm yet, the workflow publishes it as-is, tags `vX.Y.Z`, and creates a GitHub Release with generated notes.

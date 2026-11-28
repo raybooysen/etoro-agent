@@ -1,15 +1,18 @@
 name: CI
 
+# Runs on pull requests, and is called by publish.yml on every merge to main
+# so that a release can only happen after this full build passes.
 on:
-  push:
-    branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
 
-# Skip CI for version bump commits to avoid infinite loop
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # github.workflow is the *caller's* name when invoked via workflow_call, so PR runs
+  # and release runs never share (or cancel) each other's group.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # Supersede outdated PR runs; never cancel a build that gates a release.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-test:
