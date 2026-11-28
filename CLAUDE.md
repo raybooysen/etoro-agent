@@ -27,6 +27,12 @@ Partial changes (e.g. fixing the MCP tool but not the CLI, or updating code but 
 - If no issue exists for the work, create one first.
 - Rebase on main if the PR has merge conflicts before requesting review.
 
+## Releases
+
+Every merge to `main` triggers `.github/workflows/publish.yml`, which bumps the patch version, publishes to npm, then pushes the `chore: release vX.Y.Z` commit and tag (only after a successful publish).
+
+Publishing uses **npm trusted publishing (OIDC)** — there is no `NPM_TOKEN` secret. The trusted publisher is configured on npmjs.com for repo `raybooysen/etoro-agent`, workflow `publish.yml`. The job needs `id-token: write`, Node >= 22.14 and npm >= 11.5.1. If the workflow file is renamed, update the trusted publisher on npmjs.com or publishing will fail with `E404`.
+
 ## Project Overview
 
 MCP server and CLI for the eToro Public API. Provides 19 MCP tools and a full CLI covering trading execution, portfolio management, market data, social/copy trading, watchlists, feeds, discovery, and agent portfolios. Two entry points: `src/index.ts` (MCP via stdio) and `src/cli.ts` (CLI).
