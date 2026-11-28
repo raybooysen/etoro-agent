@@ -12,6 +12,7 @@ MCP server and CLI for the [eToro Public API](https://api-portal.etoro.com/). Tw
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
 - [Configuration](#configuration)
+- [Migrating from 1.x](#migrating-from-1x)
 - [CLI Reference](#cli-reference)
   - [Identity](#identity)
   - [Market Data](#market-data)
@@ -94,6 +95,26 @@ Or pass inline with any command:
 ```bash
 etoro-cli identity --public-key your-public-key --private-key your-private-key
 ```
+
+## Migrating from 1.x
+
+Version 2.0 moves to eToro's current Public API. eToro **removed** the v1 order endpoints and the social feed endpoints, so 1.x can no longer place, cancel or look up orders, and its feed tools fail.
+
+| Area | 1.x | 2.0 |
+|------|-----|-----|
+| Credentials | `ETORO_API_KEY` / `ETORO_USER_KEY`, `--api-key` / `--user-key` | `ETORO_PUBLIC_KEY` / `ETORO_PRIVATE_KEY`, `--public-key` / `--private-key` (old names still work, with a deprecation warning) |
+| `open_order` | `order_type`, `InstrumentID`, `IsBuy`, `Leverage`, `Amount` / `AmountInUnits`, `StopLossRate`, `TakeProfitRate`, `IsTslEnabled` | `transaction` (`buy`/`sellShort`), `instrumentId` or `symbol`, `amount` or `units`, `leverage`, `orderType`, `stopLossRate`, `takeProfitRate`, `stopLossType: "trailing"` |
+| Limit orders | `manage_order` `place_limit_order` with `Rate` | `open_order` with `orderType: "mit"` and `triggerRate` (CLI: `trade limit --rate` still works) |
+| Cancel orders | `cancel_open_order` / `cancel_limit_order` | `cancel_order` |
+| Modify SL/TP | not supported (close and reopen) | `manage_order` `update_position` / `etoro-cli trade update` |
+| `close_position` | `InstrumentID`, `UnitsToDeduct` | `instrumentId`, `unitsToDeduct` |
+| Order status | `get_portfolio` `view: "order"` + `orderId` | same, plus `referenceId`; returns the v2 lookup (`status.id`, `positionExecutions`) |
+| CLI `trade open` | `--leverage` and `--amount` required | `--leverage` optional (default 1); `--amount` **or** `--units`; `--symbol` accepted |
+| CLI `trade cancel` | `--type limit\|market` | `--type close` (cancel a pending close order); default cancels an open order |
+| Feeds | `get_feeds`, `create_post`, `etoro-cli feed` | removed — eToro no longer offers these endpoints |
+| Agent portfolios | `create` with `name`; tokens via `tokenSettings` JSON | v2 fields: `agentPortfolioName`, `investmentAmountInUsd`, `userTokenName`, `scopeNames`, …; new `list_scopes` |
+
+Orders are now **asynchronous**: `open_order` returns `{ orderId, referenceId }` once the order is *accepted*. Confirm it filled with `get_portfolio` (`view: "order"`) / `etoro-cli portfolio order <orderId>`.
 
 ---
 

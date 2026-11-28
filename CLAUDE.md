@@ -27,6 +27,15 @@ Partial changes (e.g. fixing the MCP tool but not the CLI, or updating code but 
 - If no issue exists for the work, create one first.
 - Rebase on main if the PR has merge conflicts before requesting review.
 
+
+## Releases
+
+Merging to `main` publishes to npm automatically (`.github/workflows/publish.yml`, npm trusted publishing):
+
+- **Default — patch:** if `package.json`'s version is already on npm, the workflow runs `npm version patch`, commits `chore: release vX.Y.Z`, publishes, and pushes the commit and tag.
+- **Deliberate minor/major:** set the version in the PR itself (`npm version 2.0.0 --no-git-tag-version`, commit `package.json` + `package-lock.json`). Because that version isn't on npm yet, the workflow publishes it as-is, tags `vX.Y.Z`, and creates a GitHub Release with generated notes.
+- Breaking changes (removed/renamed MCP tools, changed tool params or CLI flags) **must** bump the major version this way — otherwise they ship as a patch.
+- The MCP server reports the `package.json` version to clients (`src/server.ts`), so no other file needs a version bump.
 ## Releases
 
 Every merge to `main` triggers `.github/workflows/publish.yml`, which bumps the patch version, publishes to npm, then pushes the `chore: release vX.Y.Z` commit and tag (only after a successful publish).

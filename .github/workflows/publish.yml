@@ -46,14 +46,33 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      # Bump and commit locally only. Nothing is pushed until npm publish succeeds,
-      # so a failed publish no longer leaves orphan release commits/tags on main.
-      - name: Bump version
+      # Decide the version to publish:
+      #   - If package.json holds a version that is NOT yet on npm, it was set deliberately in a PR
+      #     (e.g. a major/minor release) — publish it as-is.
+      #   - Otherwise (the usual case: merged PRs that don't touch the version), bump the patch version.
+      # Bump/commit/tag locally only. Nothing is pushed until npm publish succeeds,
+      # so a failed publish never leaves orphan release commits/tags on main.
+      - name: Determine version
+        id: version
         run: |
-          NEW_VERSION=$(npm version patch --no-git-tag-version)
-          git add package.json package-lock.json
-          git commit -m "chore: release ${NEW_VERSION}"
+          NAME=$(node -p "require('./package.json').name")
+          CURRENT=$(node -p "require('./package.json').version")
+          if npm view "${NAME}@${CURRENT}" version > /dev/null 2> npm-view.err; then
+            NEW_VERSION=$(npm version patch --no-git-tag-version)
+            git add package.json package-lock.json
+            git commit -m "chore: release ${NEW_VERSION}"
+            echo "explicit=false" >> "$GITHUB_OUTPUT"
+          elif grep -q "E404" npm-view.err; then
+            NEW_VERSION="v${CURRENT}"
+            echo "Publishing explicitly set version ${NEW_VERSION}"
+            echo "explicit=true" >> "$GITHUB_OUTPUT"
+          else
+            cat npm-view.err
+            echo "::error::Could not query npm for ${NAME}@${CURRENT}"
+            exit 1
+          fi
           git tag "${NEW_VERSION}"
+          echo "tag=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
 
       # Authenticates via OIDC against the trusted publisher configured on npmjs.com.
       # Provenance attestations are generated automatically.
@@ -61,4 +80,11 @@ jobs:
         run: npm publish --access public
 
       - name: Push release commit and tag
-        run: git push --follow-tags
+        run: git push --follow-tags && git push origin "${{ steps.version.outputs.tag }}"
+
+      # Deliberate (non-patch) releases get a GitHub Release with auto-generated notes.
+      - name: Create GitHub Release
+        if: steps.version.outputs.explicit == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${{ steps.version.outputs.tag }}" --generate-notes --title "${{ steps.version.outputs.tag }}"

@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { EtoroClient } from "./client.js";
 import { createPathResolver } from "./utils/path-resolver.js";
@@ -11,6 +12,9 @@ import { registerWatchlistTools } from "./tools/watchlists.js";
 import { registerDiscoveryTools } from "./tools/discovery.js";
 import { registerAgentPortfolioTools } from "./tools/agent-portfolios.js";
 
+// package.json sits one level above both src/ (dev) and dist/ (published)
+const { version } = createRequire(import.meta.url)("../package.json") as { version: string };
+
 export function createServer() {
   const config = loadConfig();
   const paths = createPathResolver(config.environment);
@@ -18,7 +22,7 @@ export function createServer() {
 
   const server = new McpServer({
     name: "etoro-agent",
-    version: "1.0.0",
+    version,
   });
 
   registerIdentityTools(server, client, paths);

@@ -33,4 +33,11 @@ describe("createServer", () => {
     expect(registered.sort()).toEqual([...ALL_TOOL_NAMES].sort());
     expect(registered).toHaveLength(ALL_TOOL_NAMES.length);
   });
+
+  it("reports the package.json version to MCP clients", async () => {
+    const { version } = (await import("../../package.json", { with: { type: "json" } })).default;
+    const server = createServer();
+    const info = (server as unknown as { server: { _serverInfo: { version: string } } }).server._serverInfo;
+    expect(info.version).toBe(version);
+  });
 });
