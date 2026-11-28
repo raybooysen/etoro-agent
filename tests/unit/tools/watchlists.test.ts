@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { EtoroClient } from "../../../src/client.js";
 import { createPathResolver } from "../../../src/utils/path-resolver.js";
-import { registerWatchlistTools } from "../../../src/tools/watchlists.js";
+import { registerWatchlistTools, toWatchlistItems } from "../../../src/tools/watchlists.js";
 import { createMockServer, createMockClient } from "../../helpers/mock-mcp.js";
 
 const paths = createPathResolver("demo");
@@ -15,7 +15,7 @@ function makeMockClient() {
     }),
   );
   const client = new EtoroClient(
-    { apiKey: "test", userKey: "test", environment: "demo" },
+    { publicKey: "test", privateKey: "test", environment: "demo" },
     {
       rateLimiter: { acquire: vi.fn() } as unknown as import("../../../src/utils/rate-limiter.js").RateLimiter,
       fetchFn: mockFetch as typeof fetch,
@@ -24,81 +24,73 @@ function makeMockClient() {
   return { client, mockFetch };
 }
 
-describe("watchlist API calls", () => {
-  const paths = createPathResolver("demo");
-
-  it("rename sends name in request body", async () => {
+describe("watchlist wire format (handler + real client)", () => {
+  function setupReal() {
     const { client, mockFetch } = makeMockClient();
+    const { tool, handlers } = createMockServer();
+    registerWatchlistTools(tool as any, client, paths);
+    return { mockFetch, handler: handlers.get("manage_watchlists")! };
+  }
 
-    await client.put(paths.watchlists("abc-123/rename"), { name: "New Name" });
-
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+  function lastCall(mockFetch: ReturnType<typeof vi.fn>) {
     const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain("/watchlists/abc-123/rename");
-    expect(JSON.parse(init.body as string)).toEqual({ name: "New Name" });
+    return { url: new URL(url), init };
+  }
+
+  it("create sends name as a query param", async () => {
+    const { mockFetch, handler } = setupReal();
+    await handler({ action: "create", name: "AI Stocks" });
+    const { url, init } = lastCall(mockFetch);
+    expect(init.method).toBe("POST");
+    expect(url.pathname).toBe("/api/v1/watchlists");
+    expect(url.searchParams.get("name")).toBe("AI Stocks");
   });
 
-  it("rename does NOT send undefined body", async () => {
-    const { client, mockFetch } = makeMockClient();
-
-    // This was the bug: body was undefined instead of { name }
-    await client.put(paths.watchlists("abc-123/rename"), { name: "Test" });
-
-    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    const body = JSON.parse(init.body as string);
-    expect(body.name).toBe("Test");
-    expect(body.name).not.toBeUndefined();
+  it("rename PUTs /watchlists/{id}?newName=", async () => {
+    const { mockFetch, handler } = setupReal();
+    await handler({ action: "rename", watchlistId: "abc-123", name: "New Name" });
+    const { url, init } = lastCall(mockFetch);
+    expect(init.method).toBe("PUT");
+    expect(url.pathname).toBe("/api/v1/watchlists/abc-123");
+    expect(url.searchParams.get("newName")).toBe("New Name");
   });
 
-  it("create_as_default sends name in request body", async () => {
-    const { client, mockFetch } = makeMockClient();
-
-    await client.post(paths.watchlists("newasdefault-watchlist"), { name: "My Default" });
-
-    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain("/watchlists/newasdefault-watchlist");
-    expect(JSON.parse(init.body as string)).toEqual({ name: "My Default" });
+  it("rank PUTs /watchlists/rank/{id}?newRank=", async () => {
+    const { mockFetch, handler } = setupReal();
+    await handler({ action: "rank", watchlistId: "abc-123", rank: 3 });
+    const { url, init } = lastCall(mockFetch);
+    expect(init.method).toBe("PUT");
+    expect(url.pathname).toBe("/api/v1/watchlists/rank/abc-123");
+    expect(url.searchParams.get("newRank")).toBe("3");
   });
 
-  it("rank sends rank number in request body", async () => {
-    const { client, mockFetch } = makeMockClient();
-
-    await client.put(paths.watchlists("abc-123/rank"), { rank: 3 });
-
-    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain("/watchlists/abc-123/rank");
-    expect(JSON.parse(init.body as string)).toEqual({ rank: 3 });
+  it("create_as_default sends name as a query param", async () => {
+    const { mockFetch, handler } = setupReal();
+    await handler({ action: "create_as_default", name: "My Default" });
+    const { url } = lastCall(mockFetch);
+    expect(url.pathname).toBe("/api/v1/watchlists/newasdefault-watchlist");
+    expect(url.searchParams.get("name")).toBe("My Default");
   });
 
-  it("create sends name in request body", async () => {
-    const { client, mockFetch } = makeMockClient();
-
-    await client.post(paths.watchlists(), { name: "AI Stocks" });
-
-    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain("/watchlists");
-    expect(JSON.parse(init.body as string)).toEqual({ name: "AI Stocks" });
+  it("add_items sends [{ itemId, itemType }] objects", async () => {
+    const { mockFetch, handler } = setupReal();
+    await handler({ action: "add_items", watchlistId: "abc-123", instrumentIds: "1137, 1001" });
+    const { url, init } = lastCall(mockFetch);
+    expect(url.pathname).toBe("/api/v1/watchlists/abc-123/items");
+    expect(JSON.parse(init.body as string)).toEqual([
+      { itemId: 1137, itemType: "Instrument" },
+      { itemId: 1001, itemType: "Instrument" },
+    ]);
   });
+});
 
-  it("add_items sends array of numeric IDs", async () => {
-    const { client, mockFetch } = makeMockClient();
-
-    const ids = [1137, 1001, 1003];
-    await client.post(paths.watchlists("abc-123/items"), ids);
-
-    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain("/watchlists/abc-123/items");
-    expect(JSON.parse(init.body as string)).toEqual([1137, 1001, 1003]);
-  });
-
-  it("delete removes watchlist by ID", async () => {
-    const { client, mockFetch } = makeMockClient();
-
-    await client.delete(paths.watchlists("abc-123"));
-
-    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
-    expect(url).toContain("/watchlists/abc-123");
-    expect(init.method).toBe("DELETE");
+describe("toWatchlistItems", () => {
+  it("trims whitespace and drops empty entries", () => {
+    expect(toWatchlistItems(" 1, 2,,3 ")).toEqual([
+      { itemId: 1, itemType: "Instrument" },
+      { itemId: 2, itemType: "Instrument" },
+      { itemId: 3, itemType: "Instrument" },
+    ]);
   });
 });
 
@@ -137,7 +129,7 @@ describe("manage_watchlists handler", () => {
   it("create", async () => {
     const { client, handler } = setup();
     await handler({ action: "create", name: "My List" });
-    expect(client.post).toHaveBeenCalledWith(paths.watchlists(), { name: "My List" });
+    expect(client.post).toHaveBeenCalledWith(paths.watchlists(), undefined, { name: "My List" });
   });
 
   it("rejects create without name", async () => {
@@ -156,7 +148,7 @@ describe("manage_watchlists handler", () => {
   it("rename", async () => {
     const { client, handler } = setup();
     await handler({ action: "rename", watchlistId: "w1", name: "New Name" });
-    expect(client.put).toHaveBeenCalledWith(paths.watchlists("w1/rename"), { name: "New Name" });
+    expect(client.put).toHaveBeenCalledWith(paths.watchlists("w1"), undefined, { newName: "New Name" });
   });
 
   it("rejects rename missing watchlistId or name", async () => {
@@ -169,7 +161,7 @@ describe("manage_watchlists handler", () => {
   it("rank", async () => {
     const { client, handler } = setup();
     await handler({ action: "rank", watchlistId: "w1", rank: 2 });
-    expect(client.put).toHaveBeenCalledWith(paths.watchlists("w1/rank"), { rank: 2 });
+    expect(client.put).toHaveBeenCalledWith(paths.watchlists("rank/w1"), undefined, { newRank: 2 });
   });
 
   it("rejects rank missing watchlistId or rank", async () => {
@@ -179,10 +171,10 @@ describe("manage_watchlists handler", () => {
     expect(result.content[0].text).toBe("watchlistId and rank are required");
   });
 
-  it("add_items parses comma-separated instrument IDs to numbers", async () => {
+  it("add_items converts comma-separated instrument IDs to watchlist items", async () => {
     const { client, handler } = setup();
     await handler({ action: "add_items", watchlistId: "w1", instrumentIds: "1,2,3" });
-    expect(client.post).toHaveBeenCalledWith(paths.watchlists("w1/items"), [1, 2, 3]);
+    expect(client.post).toHaveBeenCalledWith(paths.watchlists("w1/items"), toWatchlistItems("1,2,3"));
   });
 
   it("rejects add_items missing watchlistId or instrumentIds", async () => {
@@ -192,10 +184,13 @@ describe("manage_watchlists handler", () => {
     expect(result.content[0].text).toBe("watchlistId and instrumentIds are required");
   });
 
-  it("remove_items parses comma-separated instrument IDs to numbers", async () => {
+  it("remove_items converts comma-separated instrument IDs to watchlist items", async () => {
     const { client, handler } = setup();
     await handler({ action: "remove_items", watchlistId: "w1", instrumentIds: "4,5" });
-    expect(client.delete).toHaveBeenCalledWith(paths.watchlists("w1/items"), [4, 5]);
+    expect(client.delete).toHaveBeenCalledWith(paths.watchlists("w1/items"), [
+      { itemId: 4, itemType: "Instrument" },
+      { itemId: 5, itemType: "Instrument" },
+    ]);
   });
 
   it("update_items parses the items JSON", async () => {
@@ -246,7 +241,7 @@ describe("manage_watchlists handler", () => {
   it("create_as_default", async () => {
     const { client, handler } = setup();
     await handler({ action: "create_as_default", name: "Default List" });
-    expect(client.post).toHaveBeenCalledWith(paths.watchlists("newasdefault-watchlist"), { name: "Default List" });
+    expect(client.post).toHaveBeenCalledWith(paths.watchlists("newasdefault-watchlist"), undefined, { name: "Default List" });
   });
 
   it("rejects create_as_default without name", async () => {

@@ -1,14 +1,17 @@
 import { describe, it, expect } from "vitest";
-import { createTestClient, skipIfNoCredentials } from "./setup.js";
+import { createTestClient, skipIfNoCredentials, toolJson } from "./setup.js";
+import { createMockServer } from "../helpers/mock-mcp.js";
+import { registerDiscoveryTools } from "../../src/tools/discovery.js";
 
 const skip = skipIfNoCredentials();
 const ctx = skip ? null : createTestClient()!;
 
-describe.skipIf(skip)("Integration: Discovery & Feeds", () => {
-  it("should get curated lists", async () => {
-    const result = await ctx!.client.get(
-      ctx!.paths.discovery("curated-lists"),
-    );
+describe.skipIf(skip)("Integration: Discovery", () => {
+  it("should get curated lists (empty API body normalizes to [])", async () => {
+    const { tool, handlers } = createMockServer();
+    registerDiscoveryTools(tool as any, ctx!.client, ctx!.paths);
+
+    const result = toolJson(await handlers.get("get_discovery")!({ type: "curated_lists", count: 10 }));
 
     expect(result).toBeDefined();
   });
@@ -26,14 +29,5 @@ describe.skipIf(skip)("Integration: Discovery & Feeds", () => {
       // Skip if endpoint returns an error for this account
       console.log("⏭ Market recommendations not available for this account");
     }
-  });
-
-  it("should get instrument feed", async () => {
-    const result = await ctx!.client.get(
-      ctx!.paths.feeds("instrument/1"),
-      { take: 5, offset: 0 },
-    );
-
-    expect(result).toBeDefined();
   });
 });

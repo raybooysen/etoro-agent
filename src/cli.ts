@@ -1,10 +1,17 @@
 import { EtoroClient } from "./client.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, CONFIG_FLAGS } from "./config.js";
 import { createPathResolver } from "./utils/path-resolver.js";
 import { flattenCandles, fetchInstrumentsBatch, enrichWithNames } from "./tools/market-data.js";
 import { TtlCache } from "./utils/cache.js";
-import { flattenPnl, flattenPositions, extractTradeHistoryItems, extractPositionIds } from "./tools/portfolio.js";
-import { lookupInstrumentId } from "./tools/trading.js";
+import { flattenPnl, flattenPositions, extractTradeHistoryItems, extractPositionIds, orderLookupParams } from "./tools/portfolio.js";
+import {
+  lookupInstrumentId,
+  buildOrderRequest,
+  buildUpdatePositionRequest,
+  buildClosePositionBody,
+} from "./tools/trading.js";
+import { toWatchlistItems } from "./tools/watchlists.js";
+import { runAgentPortfolioAction, type AgentPortfolioAction } from "./tools/agent-portfolios.js";
 import { formatTable } from "./utils/table-formatter.js";
 
 // --- Arg parsing ---
@@ -17,7 +24,7 @@ interface ParsedArgs {
 export function parseArgs(argv: string[]): ParsedArgs {
   const positional: string[] = [];
   const flags: Record<string, string> = {};
-  const globalFlags = new Set(["--api-key", "--user-key", "--environment"]);
+  const globalFlags = new Set<string>(CONFIG_FLAGS);
 
   let i = 0;
   while (i < argv.length) {
@@ -54,6 +61,31 @@ function flagNum(flags: Record<string, string>, name: string): number | undefine
   return v !== undefined ? Number(v) : undefined;
 }
 
+function flagList(flags: Record<string, string>, name: string): string[] | undefined {
+  const v = flags[name];
+  return v !== undefined ? v.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+}
+
+/** Map CLI trade flags onto the v2 order input (validated by buildOrderRequest). */
+export function orderInputFromFlags(flags: Record<string, string>): Record<string, unknown> {
+  const transaction = flags["buy"] === "true" ? "buy" : flags["sell"] === "true" ? "sellShort" : undefined;
+  return {
+    transaction,
+    instrumentId: flagNum(flags, "instrument"),
+    symbol: flag(flags, "symbol")?.toUpperCase(),
+    amount: flagNum(flags, "amount"),
+    units: flagNum(flags, "units"),
+    leverage: flagNum(flags, "leverage"),
+    orderType: flag(flags, "order-type"),
+    triggerRate: flagNum(flags, "trigger-rate"),
+    limitRate: flagNum(flags, "limit-rate"),
+    stopLossRate: flagNum(flags, "stop-loss"),
+    takeProfitRate: flagNum(flags, "take-profit"),
+    stopLossType: flags["trailing"] === "true" ? "trailing" : undefined,
+    settlementType: flag(flags, "settlement-type"),
+  };
+}
+
 function requireArg(args: string[], index: number, name: string): string {
   if (!args[index]) {
     error(`Missing required argument: <${name}>`);
@@ -86,8 +118,8 @@ function error(message: string): never {
 const HELP = `Usage: etoro-cli <command> [subcommand] [args] [options]
 
 Global options:
-  --api-key <key>          eToro API key (or ETORO_API_KEY env var)
-  --user-key <key>         eToro user key (or ETORO_USER_KEY env var)
+  --public-key <key>       eToro public key (or ETORO_PUBLIC_KEY env var)
+  --private-key <key>      eToro private key (or ETORO_PRIVATE_KEY env var)
   --environment <env>      demo or real (default: demo)
   --verbose                Show rate limit status on each request
   --output <format>        Output format: json (default) or table
@@ -108,30 +140,38 @@ Commands:
 
   portfolio positions                Current portfolio positions
   portfolio pnl                      Portfolio P&L summary
-  portfolio order <orderId>          Order execution status
+  portfolio order <orderId>          Order status and resulting positions
+    --reference-id <id>                Look up by referenceId instead of orderId
   portfolio history                  Trade history
     --min-date <YYYY-MM-DD>            Required: earliest date
     --include-names                    Include instrument names (opt-in)
 
-  trade open                         Open market order by amount
-    --instrument <id>                  Instrument ID (required)
-    --buy | --sell                     Direction (required)
-    --leverage <n>                     Leverage multiplier (required)
-    --amount <n>                       Cash amount (required)
-  trade open-units                   Open market order by units
-    --instrument <id>                  Instrument ID (required)
-    --buy | --sell                     Direction (required)
-    --leverage <n>                     Leverage multiplier (required)
-    --units <n>                        Number of units (required)
+  trade open                         Place an order to open a position
+    --instrument <id> | --symbol <s>   Instrument (exactly one required)
+    --buy | --sell                     Direction (required; --sell opens a short)
+    --amount <n> | --units <n>         Size (exactly one required)
+    --leverage <n>                     Leverage (default 1; >1 requires --stop-loss)
+    --order-type <type>                mkt (default) | mit | limitIOC
+    --trigger-rate <n>                 Trigger price (required for mit)
+    --limit-rate <n>                   Limit price (required for limitIOC)
+    --stop-loss <n>                    Stop loss rate (required for leverage>1 or --sell)
+    --take-profit <n>                  Take profit rate
+    --trailing                         Use a trailing stop loss
+    --settlement-type <type>           cfd|real|realFutures|marginTrade (optional)
+  trade open-units                   Alias for 'trade open' (use with --units)
+  trade limit                        Pending order at a price (alias for --order-type mit)
+    --rate <n>                         Trigger price (required)
   trade close <positionId>           Close a position
-  trade limit                        Place a limit order
-    --instrument <id>                  Instrument ID (required)
-    --buy | --sell                     Direction (required)
-    --leverage <n>                     Leverage (required)
-    --amount <n>                       Cash amount (required)
-    --rate <n>                         Limit price (required)
-  trade cancel <orderId>             Cancel an open or limit order (auto-detects type)
-    --type <type>                      limit or market (optional, auto-detects if omitted)
+    --instrument <id>                  Instrument ID (looked up if omitted)
+    --units <n>                        Partial close: units to close
+  trade cancel <orderId>             Cancel a pending open order
+    --type close                       Cancel a pending close order instead
+  trade update <positionId>          Update stop loss / take profit on an open position
+    --stop-loss <n>                    New stop loss rate
+    --take-profit <n>                  New take profit rate
+    --trailing                         Switch to a trailing stop loss
+    --clear-stop-loss                  Remove the stop loss
+    --clear-take-profit                Remove the take profit
 
   social search                      Search/discover traders
     --period <period>                  Required: CurrMonth|CurrYear|LastYear|etc.
@@ -150,17 +190,24 @@ Commands:
   watchlist rename <id> <name>       Rename a watchlist
   watchlist rank <id> <rank>         Reorder a watchlist (set position)
 
-  feed instrument <instrumentId>     Instrument social feed
-  feed user <userId>                 User social feed
-    --take <n>                         Number of posts (default: 20)
-    --offset <n>                       Pagination offset (default: 0)
-  feed post                          Create a social post
-    --message <text>                   Post text (required)
-    --owner <userId>                   Owner user ID (required)
-
   discovery curated                  Curated investment lists
   discovery recommendations          Personalized recommendations
     --count <n>                        Number of items (default: 10)
+
+  agent-portfolio list               List agent portfolios
+  agent-portfolio scopes             List scope names available for user tokens
+  agent-portfolio create             Create an agent portfolio (deducts --amount from your balance)
+    --name <name>                      Portfolio name, 6-10 chars (required)
+    --amount <usd>                     Investment amount in USD (required)
+    --token-name <name>                User token name (required)
+    --scopes <a,b>                     Comma-separated scope names (required)
+    --description <text>               Description (optional)
+    --ips <ip,ip>                      IPv4 allow-list (optional)
+    --expires-at <iso>                 Token expiry (optional)
+  agent-portfolio delete <id>        Delete an agent portfolio
+  agent-portfolio create-token <id>  Create a user token (--token-name, --scopes, --ips, --expires-at)
+  agent-portfolio revoke-token <id> <tokenId>   Revoke a user token
+  agent-portfolio update-token <id> <tokenId>   Update a token (--scopes, --ips, --expires-at)
 
   rate-limit                         Show current rate limit status
 
@@ -304,10 +351,11 @@ export async function main(): Promise<void> {
           }
           return output(pnl);
         }
-        case "order":
-          return output(await client.get(
-            paths.orderInfo(requireArg(rest, 0, "orderId")),
-          ));
+        case "order": {
+          const lookup = orderLookupParams(rest[0], flag(f, "reference-id"));
+          if (!lookup) error("Provide exactly one of <orderId> or --reference-id");
+          return output(await client.get(paths.orderLookup(), lookup));
+        }
         case "history": {
           const historyResult = await client.get(paths.tradeHistory(), {
             minDate: flag(f, "min-date"),
@@ -349,31 +397,18 @@ export async function main(): Promise<void> {
 
     case "trade":
       switch (sub) {
-        case "open": {
-          const isBuy = f["buy"] === "true" ? true : f["sell"] === "true" ? false : undefined;
-          if (isBuy === undefined) error("Must specify --buy or --sell");
-          const body: Record<string, unknown> = {
-            InstrumentID: Number(flag(f, "instrument") ?? error("--instrument is required")),
-            IsBuy: isBuy,
-            Leverage: Number(flag(f, "leverage") ?? error("--leverage is required")),
-            Amount: Number(flag(f, "amount") ?? error("--amount is required")),
-          };
-          if (flag(f, "stop-loss")) body.StopLossRate = Number(flag(f, "stop-loss"));
-          if (flag(f, "take-profit")) body.TakeProfitRate = Number(flag(f, "take-profit"));
-          return output(await client.post(paths.trading("market-open-orders/by-amount"), body));
-        }
-        case "open-units": {
-          const isBuy = f["buy"] === "true" ? true : f["sell"] === "true" ? false : undefined;
-          if (isBuy === undefined) error("Must specify --buy or --sell");
-          const body: Record<string, unknown> = {
-            InstrumentID: Number(flag(f, "instrument") ?? error("--instrument is required")),
-            IsBuy: isBuy,
-            Leverage: Number(flag(f, "leverage") ?? error("--leverage is required")),
-            AmountInUnits: Number(flag(f, "units") ?? error("--units is required")),
-          };
-          if (flag(f, "stop-loss")) body.StopLossRate = Number(flag(f, "stop-loss"));
-          if (flag(f, "take-profit")) body.TakeProfitRate = Number(flag(f, "take-profit"));
-          return output(await client.post(paths.trading("market-open-orders/by-units"), body));
+        case "open":
+        case "open-units":
+        case "limit": {
+          const input = orderInputFromFlags(f);
+          if (input.transaction === undefined) error("Must specify --buy or --sell");
+          if (sub === "limit") {
+            input.orderType = "mit";
+            input.triggerRate = flagNum(f, "rate") ?? error("--rate is required");
+          }
+          const built = buildOrderRequest(input);
+          if (!built.ok) error(`Invalid order: ${built.error}`);
+          return output(await client.post(paths.orders(), built.body));
         }
         case "close": {
           const closePositionId = Number(requireArg(rest, 0, "positionId"));
@@ -387,46 +422,30 @@ export async function main(): Promise<void> {
           }
           return output(await client.post(
             paths.trading(`market-close-orders/positions/${closePositionId}`),
-            { InstrumentID: closeInstrumentId },
+            buildClosePositionBody(closeInstrumentId, flagNum(f, "units")),
           ));
-        }
-        case "limit": {
-          const isBuy = f["buy"] === "true" ? true : f["sell"] === "true" ? false : undefined;
-          if (isBuy === undefined) error("Must specify --buy or --sell");
-          const body: Record<string, unknown> = {
-            InstrumentID: Number(flag(f, "instrument") ?? error("--instrument is required")),
-            IsBuy: isBuy,
-            Leverage: Number(flag(f, "leverage") ?? error("--leverage is required")),
-            Amount: Number(flag(f, "amount") ?? error("--amount is required")),
-            Rate: Number(flag(f, "rate") ?? error("--rate is required")),
-          };
-          if (flag(f, "stop-loss")) body.StopLossRate = Number(flag(f, "stop-loss"));
-          if (flag(f, "take-profit")) body.TakeProfitRate = Number(flag(f, "take-profit"));
-          return output(await client.post(paths.trading("limit-orders"), body));
         }
         case "cancel": {
           const cancelOrderId = requireArg(rest, 0, "orderId");
-          const cancelType = flag(f, "type");
-          if (cancelType === "market") {
-            return output(await client.delete(paths.trading(`market-open-orders/${cancelOrderId}`)));
+          if (flag(f, "type") === "close") {
+            return output(await client.delete(paths.trading(`market-close-orders/${cancelOrderId}`)));
           }
-          if (cancelType === "limit") {
-            return output(await client.delete(paths.trading(`limit-orders/${cancelOrderId}`)));
-          }
-          // Auto-detect: try limit-orders first (most common cancel case), fall back to market-open-orders
-          try {
-            return output(await client.delete(paths.trading(`limit-orders/${cancelOrderId}`)));
-          } catch (limitErr) {
-            try {
-              return output(await client.delete(paths.trading(`market-open-orders/${cancelOrderId}`)));
-            } catch {
-              // Re-throw the original limit error if both fail
-              throw limitErr;
-            }
-          }
+          return output(await client.delete(paths.orders(cancelOrderId)));
+        }
+        case "update": {
+          const positionId = requireArg(rest, 0, "positionId");
+          const built = buildUpdatePositionRequest({
+            stopLossRate: flagNum(f, "stop-loss"),
+            takeProfitRate: flagNum(f, "take-profit"),
+            stopLossType: f["trailing"] === "true" ? "trailing" : undefined,
+            clearStopLoss: f["clear-stop-loss"] === "true" ? true : undefined,
+            clearTakeProfit: f["clear-take-profit"] === "true" ? true : undefined,
+          });
+          if (!built.ok) error(`Invalid update: ${built.error}`);
+          return output(await client.patch(paths.position(positionId), built.body));
         }
         default:
-          error(`Unknown trade subcommand: ${sub}. Try: open, open-units, close, limit, cancel`);
+          error(`Unknown trade subcommand: ${sub}. Try: open, open-units, limit, close, cancel, update`);
       }
       break;
 
@@ -468,7 +487,7 @@ export async function main(): Promise<void> {
             paths.watchlists(requireArg(rest, 0, "watchlistId")),
           ));
         case "create":
-          return output(await client.post(paths.watchlists(), {
+          return output(await client.post(paths.watchlists(), undefined, {
             name: requireArg(rest, 0, "name"),
           }));
         case "delete":
@@ -477,50 +496,56 @@ export async function main(): Promise<void> {
           ));
         case "add-items": {
           const wlId = requireArg(rest, 0, "watchlistId");
-          const ids = requireArg(rest, 1, "instrumentIds").split(",").map(Number);
-          return output(await client.post(paths.watchlists(`${wlId}/items`), ids));
+          const items = toWatchlistItems(requireArg(rest, 1, "instrumentIds"));
+          return output(await client.post(paths.watchlists(`${wlId}/items`), items));
         }
         case "remove-items": {
           const wlId = requireArg(rest, 0, "watchlistId");
-          const ids = requireArg(rest, 1, "instrumentIds").split(",").map(Number);
-          return output(await client.delete(paths.watchlists(`${wlId}/items`), ids));
+          const items = toWatchlistItems(requireArg(rest, 1, "instrumentIds"));
+          return output(await client.delete(paths.watchlists(`${wlId}/items`), items));
         }
         case "rename": {
           const wlId = requireArg(rest, 0, "watchlistId");
           const newName = requireArg(rest, 1, "name");
-          return output(await client.put(paths.watchlists(`${wlId}/rename`), { name: newName }));
+          return output(await client.put(paths.watchlists(wlId), undefined, { newName }));
         }
         case "rank": {
           const wlId = requireArg(rest, 0, "watchlistId");
           const newRank = Number(requireArg(rest, 1, "rank"));
-          return output(await client.put(paths.watchlists(`${wlId}/rank`), { rank: newRank }));
+          return output(await client.put(paths.watchlists(`rank/${wlId}`), undefined, { newRank }));
         }
         default:
           error(`Unknown watchlist subcommand: ${sub}. Try: list, get, create, delete, add-items, remove-items, rename, rank`);
       }
       break;
 
-    case "feed":
-      switch (sub) {
-        case "instrument":
-          return output(await client.get(paths.feeds(`instrument/${requireArg(rest, 0, "instrumentId")}`), {
-            take: flagNum(f, "take") ?? 20,
-            offset: flagNum(f, "offset") ?? 0,
-          }));
-        case "user":
-          return output(await client.get(paths.feeds(`user/${requireArg(rest, 0, "userId")}`), {
-            take: flagNum(f, "take") ?? 20,
-            offset: flagNum(f, "offset") ?? 0,
-          }));
-        case "post":
-          return output(await client.post(paths.feeds("post"), {
-            message: flag(f, "message") ?? error("--message is required"),
-            owner: Number(flag(f, "owner") ?? error("--owner is required")),
-          }));
-        default:
-          error(`Unknown feed subcommand: ${sub}. Try: instrument, user, post`);
+    case "agent-portfolio": {
+      const actionMap: Record<string, AgentPortfolioAction> = {
+        list: "list",
+        scopes: "list_scopes",
+        create: "create",
+        delete: "delete",
+        "create-token": "create_token",
+        "revoke-token": "revoke_token",
+        "update-token": "update_token",
+      };
+      const action = actionMap[sub ?? ""];
+      if (!action) {
+        error(`Unknown agent-portfolio subcommand: ${sub}. Try: ${Object.keys(actionMap).join(", ")}`);
       }
-      break;
+      return output(await runAgentPortfolioAction(client, paths, {
+        action,
+        agentPortfolioId: rest[0],
+        userTokenId: rest[1],
+        agentPortfolioName: flag(f, "name"),
+        agentPortfolioDescription: flag(f, "description"),
+        investmentAmountInUsd: flagNum(f, "amount"),
+        userTokenName: flag(f, "token-name"),
+        scopeNames: flagList(f, "scopes"),
+        ipsWhitelist: flagList(f, "ips"),
+        expiresAt: flag(f, "expires-at"),
+      }));
+    }
 
     case "discovery":
       switch (sub) {

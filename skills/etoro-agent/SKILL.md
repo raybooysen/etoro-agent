@@ -1,6 +1,6 @@
 ---
 name: etoro-agent
-description: Trade, research, and manage portfolios on eToro via CLI and MCP tools. Covers market data, trading execution, portfolio management, social/copy trading, watchlists, feeds, and discovery. Activate when user mentions eToro, stocks, trading, portfolio, watchlists, or market data.
+description: Trade, research, and manage portfolios on eToro via CLI and MCP tools. Covers market data, trading execution, portfolio management, social/copy trading, watchlists, discovery, and agent portfolios. Activate when user mentions eToro, stocks, trading, portfolio, watchlists, or market data.
 origin: project
 ---
 
@@ -15,7 +15,7 @@ Activate this skill when the user:
 - Wants to search for instruments, get prices, or view candles
 - Wants to open/close trades or manage orders
 - Asks about popular investors, copy trading, or trader discovery
-- Wants to manage watchlists, read feeds, or create posts
+- Wants to manage watchlists or agent portfolios
 - Needs market research, price analysis, or portfolio monitoring
 - Mentions "demo account" or "paper trading"
 
@@ -31,27 +31,27 @@ Activate this skill when the user:
 
 ## Configuration
 
-Two keys are required for all operations:
+Each eToro key (Settings > Trading > API Key Management) has two parts, both required:
 
-| Key | Header | Source |
-|-----|--------|--------|
-| **API Key** | `x-api-key` | [eToro API Portal](https://api-portal.etoro.com) subscription |
-| **User Key** | `x-user-key` | eToro Settings > Trading > API Key Management |
+| eToro calls it | Header | Env var | CLI flag |
+|----------------|--------|---------|----------|
+| **Public key** | `x-api-key` | `ETORO_PUBLIC_KEY` | `--public-key` |
+| **Private key** | `x-user-key` | `ETORO_PRIVATE_KEY` | `--private-key` |
 
-Keys are environment-specific — choose Demo or Real when generating.
+Keys are environment-specific — choose Demo or Real when generating. Copy values with the copy icon (displayed text can be truncated). The legacy names `ETORO_API_KEY` / `ETORO_USER_KEY` / `--api-key` / `--user-key` still work but are deprecated. A 401 on `/me` almost always means the keys are swapped or truncated.
 
 ### Setup
 
 **Environment variables (recommended):**
 ```bash
-export ETORO_API_KEY=your-api-key
-export ETORO_USER_KEY=your-user-key
+export ETORO_PUBLIC_KEY=your-public-key
+export ETORO_PRIVATE_KEY=your-private-key
 export ETORO_ENVIRONMENT=demo    # or "real"
 ```
 
 **CLI argument overrides (take priority):**
 ```bash
-etoro-cli identity --api-key xxx --user-key xxx --environment demo
+etoro-cli identity --public-key xxx --private-key xxx --environment demo
 ```
 
 **MCP server config (Claude Desktop, Cursor, etc.):**
@@ -62,8 +62,8 @@ etoro-cli identity --api-key xxx --user-key xxx --environment demo
       "command": "node",
       "args": ["/path/to/etoro-agent/dist/index.js"],
       "env": {
-        "ETORO_API_KEY": "your-api-key",
-        "ETORO_USER_KEY": "your-user-key",
+        "ETORO_PUBLIC_KEY": "your-public-key",
+        "ETORO_PRIVATE_KEY": "your-private-key",
         "ETORO_ENVIRONMENT": "demo"
       }
     }
@@ -110,18 +110,23 @@ etoro-cli market candles 1 --interval OneHour --count 24 | jq '.[0:3]'
 
 **Step 4 — Place the trade:**
 ```bash
-etoro-cli trade open --instrument 1 --buy --leverage 1 --amount 100 --stop-loss 145 --take-profit 200
+etoro-cli trade open --instrument 1 --buy --amount 100 --stop-loss 145 --take-profit 200
+# → { "orderId": 13902598, "referenceId": "1c94...", "token": "..." }
 ```
 ```
-# MCP: open_order(order_type: "by_amount", InstrumentID: 1, IsBuy: true, Leverage: 1, Amount: 100, StopLossRate: 145, TakeProfitRate: 200)
+# MCP: open_order(transaction: "buy", instrumentId: 1, amount: 100, stopLossRate: 145, takeProfitRate: 200)
 ```
 
-**Step 5 — Verify the position:**
+The response means the order was **accepted**, not executed.
+
+**Step 5 — Confirm execution and get the position ID:**
 ```bash
-etoro-cli portfolio positions | jq '.[] | select(.instrumentID == 1) | {symbolFull, currentRate, pnL}'
+etoro-cli portfolio order 13902598 | jq '{status, positions: [.positionExecutions[].positionId]}'
+# status.id: 3 Filled / 5 PartiallyFilled → done; 4 Rejected → see status.errorMessage;
+#            1/2/11/12 → still in flight, poll again. A brand-new order may briefly return "not found" — retry.
 ```
 ```
-# MCP: get_portfolio(view: "positions")
+# MCP: get_portfolio(view: "order", orderId: 13902598)
 ```
 
 ### Workflow 2: Portfolio Monitoring
@@ -168,10 +173,6 @@ etoro-cli social user jaynemesis gain
 etoro-cli social user jaynemesis tradeinfo
 ```
 
-**Step 3 — Read their feed:**
-```bash
-etoro-cli feed user 12345 --take 5 | jq '.items[].message'
-```
 
 ### Workflow 4: Watchlist Management
 
@@ -269,7 +270,8 @@ etoro-cli market status AAPL,BTC,TSLA
 ```bash
 etoro-cli portfolio pnl                        # P&L summary (start here)
 etoro-cli portfolio positions                  # open positions with instrument names
-etoro-cli portfolio order <orderId>            # order execution status
+etoro-cli portfolio order <orderId>            # order status + resulting positionIds
+etoro-cli portfolio order --reference-id <id>  # same, by the referenceId from `trade open`
 etoro-cli portfolio history \
   --min-date 2025-01-01 \                      # required, YYYY-MM-DD
   [--page N] [--page-size N]
@@ -278,58 +280,37 @@ etoro-cli portfolio history \
 ### Trading
 
 ```bash
-# Open market order by cash amount
+# Open a position (v2 orders API). Response = accepted, not executed — confirm with `portfolio order`.
 etoro-cli trade open \
-  --instrument <id> \                          # required
-  --buy | --sell \                             # required (boolean flags)
-  --leverage <n> \                             # required
-  --amount <n> \                               # required
-  [--stop-loss <rate>] \
-  [--take-profit <rate>]
+  --instrument <id> | --symbol <ticker> \     # exactly one required
+  --buy | --sell \                             # required; --sell opens a SHORT (sellShort)
+  --amount <usd> | --units <n> \               # exactly one required
+  [--leverage <n>] \                           # default 1; >1 requires --stop-loss
+  [--order-type mkt|mit|limitIOC] \            # default mkt
+  [--trigger-rate <price>] \                   # required for mit
+  [--limit-rate <price>] \                     # required for limitIOC (within 10% of market)
+  [--stop-loss <rate>] \                       # required for leverage>1, --sell, or --trailing
+  [--take-profit <rate>] \
+  [--trailing] \                               # trailing stop loss
+  [--settlement-type cfd|real|realFutures|marginTrade]
 
-# Open market order by units
-etoro-cli trade open-units \
-  --instrument <id> --buy | --sell \
-  --leverage <n> --units <n> \
-  [--stop-loss <rate>] [--take-profit <rate>]
-
-# Close a position
-etoro-cli trade close <positionId>
-
-# Place a limit order (executes when price reaches --rate)
-# Works as BOTH limit entry AND stop entry:
-#   - Rate BELOW market + buy = limit buy (dip buy)
-#   - Rate ABOVE market + buy = stop buy (breakout entry)
-#   - Rate ABOVE market + sell = limit sell (take profit)
-#   - Rate BELOW market + sell = stop sell (breakdown entry)
-etoro-cli trade limit \
-  --instrument <id> --buy | --sell \
-  --leverage <n> --amount <n> --rate <price> \
-  [--stop-loss <rate>] [--take-profit <rate>]
-
-# Example: breakout buy — enter TSLA if it breaks above 260
-etoro-cli trade limit --instrument 1111 --buy --leverage 1 --amount 500 --rate 260 \
+# Pending order: market-if-touched — waits for the price to reach the trigger, then fills at market.
+# Replaces the old limit/stop entry orders; works for dip-buys and breakouts alike.
+etoro-cli trade open --instrument 1111 --buy --amount 500 --order-type mit --trigger-rate 260 \
   --stop-loss 250 --take-profit 280
+etoro-cli trade limit --instrument 1111 --buy --amount 500 --rate 260   # shorthand for the above
 
-# Example: breakdown sell — short GOLD if it drops below 4300
-etoro-cli trade limit --instrument 18 --sell --leverage 1 --amount 1000 --rate 4300 \
-  --stop-loss 4400 --take-profit 4100
+# Close a position (fully, or partially with --units)
+etoro-cli trade close <positionId> [--instrument <id>] [--units <n>]
 
-# Cancel a pending order (auto-detects limit vs market order)
+# Modify stop loss / take profit on an open position
+etoro-cli trade update <positionId> [--stop-loss <rate>] [--take-profit <rate>] \
+  [--trailing] [--clear-stop-loss] [--clear-take-profit]
+
+# Cancel a pending open order (e.g. an untriggered mit order). Async — confirm status 7 via `portfolio order`.
+# Only orders that are already pending (status 11 WaitingForMarket / 12 PendingTriggeredRate) can be cancelled.
 etoro-cli trade cancel <orderId>
-etoro-cli trade cancel <orderId> --type limit    # force limit order cancel
-etoro-cli trade cancel <orderId> --type market   # force market order cancel
-```
-
-**Limitation: Modifying SL/TP on existing positions.** The eToro Public API does not support modifying stop-loss or take-profit on an open position. To change SL/TP, close the position and reopen it with the new SL/TP values:
-
-```bash
-# Close the existing position
-etoro-cli trade close <positionId>
-
-# Reopen with updated SL/TP
-etoro-cli trade open --instrument <id> --buy --leverage 1 --amount 100 \
-  --stop-loss <new-sl> --take-profit <new-tp>
+etoro-cli trade cancel <orderId> --type close    # cancel a pending close order
 ```
 
 ### Social
@@ -367,19 +348,26 @@ etoro-cli watchlist rename <id> <name>         # rename a watchlist
 etoro-cli watchlist rank <id> <rank>           # reorder a watchlist
 ```
 
-### Feeds
-
-```bash
-etoro-cli feed instrument <instrumentId> [--take N] [--offset N]
-etoro-cli feed user <userId> [--take N] [--offset N]
-etoro-cli feed post --message "text" --owner <userId>
-```
-
 ### Discovery
 
 ```bash
 etoro-cli discovery curated                    # curated investment lists
 etoro-cli discovery recommendations [--count N] # personalized picks (default: 10)
+```
+
+### Agent Portfolios
+
+Requires the agent-portfolio feature on the account (otherwise 403). `create` deducts `--amount` USD from the caller's balance.
+
+```bash
+etoro-cli agent-portfolio list
+etoro-cli agent-portfolio scopes                                  # valid --scopes values
+etoro-cli agent-portfolio create --name <6-10 chars> --amount <usd> \
+  --token-name <name> --scopes <a,b> [--description <text>] [--ips <ip,ip>] [--expires-at <iso>]
+etoro-cli agent-portfolio delete <portfolioId>
+etoro-cli agent-portfolio create-token <portfolioId> --token-name <name> --scopes <a,b> [--ips ...] [--expires-at ...]
+etoro-cli agent-portfolio update-token <portfolioId> <tokenId> [--scopes ...] [--ips ...] [--expires-at ...]
+etoro-cli agent-portfolio revoke-token <portfolioId> <tokenId>
 ```
 
 ---
@@ -397,23 +385,25 @@ etoro-cli discovery recommendations [--count N] # personalized picks (default: 1
 | `get_candles` | OHLC history | `instrumentId`, `interval`, `count`, `direction` |
 | `get_reference_data` | Cached reference data | `type` (instrument_types/exchanges/stocks_industries) |
 | `get_market_status` | Check if instruments are tradeable | `symbols` (comma-separated, e.g. "AAPL,BTC") |
-| `get_portfolio` | Positions, P&L, order status | `view` (positions/pnl/order), `orderId` |
+| `get_portfolio` | Positions, P&L, order status | `view` (positions/pnl/order), `orderId` or `referenceId` |
 | `get_trade_history` | Closed trades | `minDate` (YYYY-MM-DD), `page`, `pageSize`, `includeNames` (opt-in) |
 | `search_people` | Find traders | `action` (search/lookup), `period`, `isPopularInvestor` |
 | `get_user_info` | Trader details | `view` (portfolio/tradeinfo/gain/daily_gain/copiers), `username` |
 | `get_discovery` | Curated lists/recommendations | `type`, `count` |
-| `get_feeds` | Social feeds | `type` (instrument/user), `id`, `take`, `offset` |
 
 ### Write tools
 
 | Tool | Purpose | Key Parameters |
 |------|---------|----------------|
-| `open_order` | Market order | `order_type` (by_amount/by_units), `InstrumentID`, `IsBuy`, `Leverage`, `Amount`/`AmountInUnits` |
-| `close_position` | Close position | `positionId`, `UnitsToDeduct` (optional partial) |
-| `manage_order` | Cancel/limit orders | `action` (cancel_open_order/cancel_close_order/place_limit_order/cancel_limit_order) |
-| `create_post` | Post or comment | `action` (post/comment), `message`, `owner`/`postId` |
-| `manage_watchlists` | Watchlist CRUD | `action` (list/get/create/delete/rename/add_items/remove_items/...) |
-| `manage_agent_portfolios` | Agent portfolio CRUD | `action` (list/create/delete/create_token/revoke_token/update_token) |
+| `open_order` | Open a position | `transaction` (buy/sellShort), `instrumentId` or `symbol`, `amount` or `units`, `leverage`, `orderType` (mkt/mit/limitIOC), `triggerRate`, `limitRate`, `stopLossRate`, `takeProfitRate`, `stopLossType` (fixed/trailing) |
+| `close_position` | Close position | `positionId`, `instrumentId` (optional), `unitsToDeduct` (optional partial) |
+| `manage_order` | Cancel orders, modify SL/TP | `action` (cancel_order/cancel_close_order/update_position), `orderId`, `positionId`, `stopLossRate`, `takeProfitRate`, `stopLossType`, `clearStopLoss`, `clearTakeProfit` |
+| `manage_watchlists` | Watchlist CRUD | `action` (list/get/create/delete/rename/rank/add_items/remove_items/...) |
+| `manage_agent_portfolios` | Agent portfolio CRUD | `action` (list/list_scopes/create/delete/create_token/revoke_token/update_token), `agentPortfolioName`, `investmentAmountInUsd`, `userTokenName`, `scopeNames` |
+
+`open_order` validates before sending: exactly one of `instrumentId`/`symbol`, exactly one of `amount`/`units`; `triggerRate` only with `mit`, `limitRate` only with `limitIOC`; `stopLossRate` required for leverage > 1, `sellShort`, or trailing stops.
+
+**Order lifecycle:** `open_order` → `{ orderId, referenceId }` (accepted) → `get_portfolio(view: "order", orderId)` → `status.id` 3 Filled (positions in `positionExecutions[].positionId`), 4 Rejected (`status.errorMessage`), 1/2/11/12 in flight. A brand-new order can briefly return "not found" — retry after a second or two.
 
 ### Multiplexed tool pattern
 
@@ -435,29 +425,25 @@ Always pass the `action` parameter first, then action-specific parameters. Missi
 
 ### Request body field naming
 
-**Trading endpoints use PascalCase:**
+**v2 order and position endpoints use camelCase:**
 ```json
 {
-  "InstrumentID": 1,
-  "IsBuy": true,
-  "Leverage": 1,
-  "Amount": 100,
-  "StopLossRate": 145.00,
-  "TakeProfitRate": 200.00
+  "action": "open",
+  "transaction": "buy",
+  "instrumentId": 1,
+  "amount": 100,
+  "leverage": 1,
+  "orderType": "mkt",
+  "stopLossRate": 145.00,
+  "takeProfitRate": 200.00
 }
 ```
 
-**Feed endpoints use camelCase:**
-```json
-{
-  "message": "Bullish on tech!",
-  "owner": 12345,
-  "tags": ["tech"],
-  "mentions": [67890]
-}
-```
+**The v1 close-position endpoint still uses PascalCase:** `{ "InstrumentId": 1, "UnitsToDeduct": 2 }` (note lowercase "d").
 
-The MCP tools and CLI handle this mapping — you pass the fields as documented and they're sent in the correct case.
+**Watchlist rename/rank/create take query params** (`?newName=`, `?newRank=`, `?name=`), and items are `[{ "itemId": 1001, "itemType": "Instrument" }]`.
+
+The MCP tools and CLI handle this mapping — you pass the fields as documented and they're sent in the correct shape.
 
 ### Pagination — three patterns
 
@@ -467,7 +453,6 @@ Different endpoints use different pagination schemes:
 |---------|-----------|---------|
 | `pageNumber` / `pageSize` | 1-indexed page, 1-100 size | Instrument search |
 | `page` / `pageSize` | 1-indexed page, 1-100 size | People search, trade history |
-| `take` / `offset` | Count + skip | Feeds |
 
 ### Demo vs Real path routing
 
@@ -475,19 +460,22 @@ The server routes to different API paths based on the configured environment. Th
 
 | Category | Demo | Real |
 |----------|------|------|
-| Trading execution | `/execution/demo/{subpath}` | `/execution/{subpath}` |
+| Open/cancel orders (v2) | `/api/v2/trading/execution/demo/orders` | `/api/v2/trading/execution/orders` |
+| Order lookup (v2) | `/api/v2/trading/info/demo/orders:lookup` | `/api/v2/trading/info/orders:lookup` |
+| Modify SL/TP (v2) | `/api/v2/trading/demo/positions/{id}` | `/api/v2/trading/positions/{id}` |
+| Close position (v1) | `/execution/demo/market-close-orders/...` | `/execution/market-close-orders/...` |
 | Portfolio | `/info/demo/portfolio` | `/info/portfolio` (no "real" segment) |
 | P&L | `/info/demo/pnl` | `/info/real/pnl` |
-| Order info | `/info/demo/orders/{id}` | `/info/real/orders/{id}` |
+| Trade history | `/info/trade/demo/history` | `/info/trade/history` |
 
-Market data, social, watchlists, feeds, and discovery endpoints are shared — no demo/real distinction.
+Market data, social, watchlists, discovery, and agent portfolio endpoints are shared — no demo/real distinction.
 
 ### Rate limits
 
 | Bucket | Limit | Operations |
 |--------|-------|-----------|
-| **GET** | 60/min | Market data, portfolio, social, watchlist reads, feeds |
-| **WRITE** | 20/min | Trade execution, watchlist mutations, posts |
+| **GET** | 60/min | Market data, portfolio, social, watchlist reads |
+| **WRITE** | 20/min | Trade execution, watchlist mutations |
 
 The client enforces limits proactively with a sliding-window tracker. If a bucket is full, it waits automatically. On HTTP 429, it retries with exponential backoff (1s, 2s, 4s — max 3 attempts).
 
@@ -520,8 +508,8 @@ Tool handlers never throw. They return `{ isError: true, content: [{ type: "text
 
 | Status | Cause | Fix |
 |--------|-------|-----|
-| 401 | Invalid/expired keys | Regenerate keys in eToro Settings |
-| 403 | Read-only key used for write op | Create key with Read+Write permissions |
+| 401 | Invalid/expired keys | Check public/private keys aren't swapped or truncated; regenerate in eToro Settings |
+| 403 | Read-only key used for write op, or feature not enabled | Create key with Read+Write permissions; some features (agent portfolios) must be enabled on the account |
 | 429 | Rate limit exceeded | Automatic retry; reduce request frequency |
 | 400 | Invalid parameters | Check parameter types and required fields |
 
@@ -530,8 +518,8 @@ Tool handlers never throw. They return `{ isError: true, content: [{ type: "text
 CLI returns descriptive errors for missing required arguments:
 ```json
 {"error": "Missing required argument: <query>"}
-{"error": "--instrument is required"}
 {"error": "Must specify --buy or --sell"}
+{"error": "Invalid order: Provide exactly one of amount or units"}
 ```
 
 ---
@@ -549,8 +537,17 @@ Then use the returned ID in subsequent commands.
 ### Always set stop-loss on trades
 
 ```bash
-etoro-cli trade open --instrument 1 --buy --leverage 1 --amount 100 --stop-loss 145
+etoro-cli trade open --instrument 1 --buy --amount 100 --stop-loss 145
 ```
+
+Adjust them later without closing the position:
+```bash
+etoro-cli trade update <positionId> --stop-loss 150 --take-profit 210
+```
+
+### Confirm orders actually filled
+
+`trade open` / `open_order` only confirm the order was accepted. Always follow up with `portfolio order <orderId>` (or `get_portfolio(view: "order")`) before assuming a position exists.
 
 ### Check portfolio before closing
 

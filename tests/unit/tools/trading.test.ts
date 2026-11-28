@@ -1,6 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
-import { lookupInstrumentId, registerTradingTools } from "../../../src/tools/trading.js";
-import { createMockServer, createMockClient, demoPaths } from "../../helpers/mock-mcp.js";
+import {
+  lookupInstrumentId,
+  registerTradingTools,
+  buildOrderRequest,
+  buildUpdatePositionRequest,
+  buildClosePositionBody,
+} from "../../../src/tools/trading.js";
+import { createMockServer, createMockClient, demoPaths, realPaths } from "../../helpers/mock-mcp.js";
 
 describe("lookupInstrumentId", () => {
   it("finds instrumentID from { positions: [...] } (camelCase)", () => {
@@ -83,55 +89,104 @@ describe("lookupInstrumentId", () => {
   });
 });
 
-function setupTrading() {
+describe("buildOrderRequest", () => {
+  it("adds action 'open' and drops undefined fields", () => {
+    const r = buildOrderRequest({ transaction: "buy", instrumentId: 1001, amount: 50, leverage: undefined });
+    expect(r).toEqual({ ok: true, body: { action: "open", transaction: "buy", instrumentId: 1001, amount: 50 } });
+  });
+
+  it("returns a readable error for invalid input", () => {
+    const r = buildOrderRequest({ transaction: "buy", amount: 50 });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain("exactly one of instrumentId or symbol");
+  });
+
+  it("builds a market-if-touched (pending) order", () => {
+    const r = buildOrderRequest({ transaction: "buy", symbol: "AAPL", units: 1, orderType: "mit", triggerRate: 150 });
+    expect(r).toEqual({
+      ok: true,
+      body: { action: "open", transaction: "buy", symbol: "AAPL", units: 1, orderType: "mit", triggerRate: 150 },
+    });
+  });
+});
+
+describe("buildUpdatePositionRequest", () => {
+  it("builds an SL/TP update body", () => {
+    expect(buildUpdatePositionRequest({ stopLossRate: 90, takeProfitRate: undefined })).toEqual({
+      ok: true, body: { stopLossRate: 90 },
+    });
+  });
+
+  it("rejects an empty update", () => {
+    expect(buildUpdatePositionRequest({}).ok).toBe(false);
+  });
+});
+
+describe("buildClosePositionBody", () => {
+  it("uses InstrumentId (lowercase d) as required by the API", () => {
+    expect(buildClosePositionBody(18)).toEqual({ InstrumentId: 18 });
+  });
+
+  it("includes UnitsToDeduct for a partial close", () => {
+    expect(buildClosePositionBody(18, 0.5)).toEqual({ InstrumentId: 18, UnitsToDeduct: 0.5 });
+  });
+});
+
+function setupTrading(paths = demoPaths) {
   const client = createMockClient({
     get: vi.fn().mockResolvedValue({}),
     post: vi.fn().mockResolvedValue({}),
+    patch: vi.fn().mockResolvedValue({}),
     delete: vi.fn().mockResolvedValue({}),
   });
   const { tool, handlers } = createMockServer();
-  registerTradingTools(tool as any, client, demoPaths);
+  registerTradingTools(tool as any, client, paths);
   return { client, handlers };
 }
 
 describe("open_order handler", () => {
-  it("opens a by_amount order", async () => {
+  it("posts a v2 market order by amount to the demo orders endpoint", async () => {
     const { client, handlers } = setupTrading();
-    await handlers.get("open_order")!({
-      order_type: "by_amount", InstrumentID: 1, IsBuy: true, Leverage: 1, Amount: 100,
-    });
-    expect(client.post).toHaveBeenCalledWith(demoPaths.trading("market-open-orders/by-amount"), {
-      InstrumentID: 1, IsBuy: true, Leverage: 1, Amount: 100,
+    await handlers.get("open_order")!({ transaction: "buy", instrumentId: 1, amount: 100 });
+    expect(client.post).toHaveBeenCalledWith("/api/v2/trading/execution/demo/orders", {
+      action: "open", transaction: "buy", instrumentId: 1, amount: 100,
     });
   });
 
-  it("rejects by_amount without Amount", async () => {
-    const { client, handlers } = setupTrading();
-    const result = await handlers.get("open_order")!({
-      order_type: "by_amount", InstrumentID: 1, IsBuy: true, Leverage: 1,
+  it("posts to the real orders endpoint when environment is real", async () => {
+    const { client, handlers } = setupTrading(realPaths);
+    await handlers.get("open_order")!({ transaction: "buy", symbol: "BTC", units: 0.01 });
+    expect(client.post).toHaveBeenCalledWith("/api/v2/trading/execution/orders", {
+      action: "open", transaction: "buy", symbol: "BTC", units: 0.01,
     });
+  });
+
+  it("passes leverage, SL/TP and trailing stop through", async () => {
+    const { client, handlers } = setupTrading();
+    await handlers.get("open_order")!({
+      transaction: "sellShort", instrumentId: 1, units: 10, leverage: 2,
+      stopLossRate: 120, takeProfitRate: 80, stopLossType: "trailing",
+    });
+    expect(client.post).toHaveBeenCalledWith(demoPaths.orders(), {
+      action: "open", transaction: "sellShort", instrumentId: 1, units: 10, leverage: 2,
+      stopLossRate: 120, takeProfitRate: 80, stopLossType: "trailing",
+    });
+  });
+
+  it("rejects invalid orders without calling the API", async () => {
+    const { client, handlers } = setupTrading();
+    const result = await handlers.get("open_order")!({ transaction: "buy", instrumentId: 1 });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe("Amount is required for order_type 'by_amount'");
+    expect(result.content[0].text).toContain("Invalid order: Provide exactly one of amount or units");
     expect(client.post).not.toHaveBeenCalled();
   });
 
-  it("opens a by_units order", async () => {
+  it("rejects leveraged orders without a stop loss", async () => {
     const { client, handlers } = setupTrading();
-    await handlers.get("open_order")!({
-      order_type: "by_units", InstrumentID: 1, IsBuy: false, Leverage: 2, AmountInUnits: 10,
-    });
-    expect(client.post).toHaveBeenCalledWith(demoPaths.trading("market-open-orders/by-units"), {
-      InstrumentID: 1, IsBuy: false, Leverage: 2, AmountInUnits: 10,
-    });
-  });
-
-  it("rejects by_units without AmountInUnits", async () => {
-    const { handlers } = setupTrading();
-    const result = await handlers.get("open_order")!({
-      order_type: "by_units", InstrumentID: 1, IsBuy: false, Leverage: 2,
-    });
+    const result = await handlers.get("open_order")!({ transaction: "buy", instrumentId: 1, amount: 100, leverage: 5 });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe("AmountInUnits is required for order_type 'by_units'");
+    expect(result.content[0].text).toContain("stopLossRate is required");
+    expect(client.post).not.toHaveBeenCalled();
   });
 
   it("returns errorContent when the client throws", async () => {
@@ -139,9 +194,7 @@ describe("open_order handler", () => {
     const { tool, handlers } = createMockServer();
     registerTradingTools(tool as any, client, demoPaths);
 
-    const result = await handlers.get("open_order")!({
-      order_type: "by_amount", InstrumentID: 1, IsBuy: true, Leverage: 1, Amount: 100,
-    });
+    const result = await handlers.get("open_order")!({ transaction: "buy", instrumentId: 1, amount: 100 });
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain("Failed to open order: insufficient funds");
@@ -149,14 +202,14 @@ describe("open_order handler", () => {
 });
 
 describe("close_position handler", () => {
-  it("closes using an explicitly provided InstrumentID", async () => {
+  it("closes using an explicitly provided instrumentId", async () => {
     const { client, handlers } = setupTrading();
-    await handlers.get("close_position")!({ positionId: 100, InstrumentID: 18 });
+    await handlers.get("close_position")!({ positionId: 100, instrumentId: 18 });
     expect(client.get).not.toHaveBeenCalled();
-    expect(client.post).toHaveBeenCalledWith(demoPaths.trading("market-close-orders/positions/100"), { InstrumentID: 18 });
+    expect(client.post).toHaveBeenCalledWith(demoPaths.trading("market-close-orders/positions/100"), { InstrumentId: 18 });
   });
 
-  it("auto-looks-up InstrumentID from the portfolio when not provided", async () => {
+  it("auto-looks-up the instrument from the portfolio when not provided", async () => {
     const client = createMockClient({
       get: vi.fn().mockResolvedValue({ positions: [{ positionID: 100, instrumentID: 18 }] }),
       post: vi.fn().mockResolvedValue({}),
@@ -167,7 +220,7 @@ describe("close_position handler", () => {
     await handlers.get("close_position")!({ positionId: 100 });
 
     expect(client.get).toHaveBeenCalledWith(demoPaths.portfolio());
-    expect(client.post).toHaveBeenCalledWith(demoPaths.trading("market-close-orders/positions/100"), { InstrumentID: 18 });
+    expect(client.post).toHaveBeenCalledWith(demoPaths.trading("market-close-orders/positions/100"), { InstrumentId: 18 });
   });
 
   it("errors when auto-lookup can't find the position", async () => {
@@ -175,129 +228,97 @@ describe("close_position handler", () => {
     const { tool, handlers } = createMockServer();
     registerTradingTools(tool as any, client, demoPaths);
 
-    const result = await handlers.get("close_position")!({ positionId: 999 });
+    const result = await handlers.get("close_position")!({ positionId: 100 });
 
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe("Could not find position 999 in portfolio. Provide InstrumentID explicitly.");
+    expect(result.content[0].text).toContain("Could not find position 100");
   });
 
   it("includes UnitsToDeduct for a partial close", async () => {
     const { client, handlers } = setupTrading();
-    await handlers.get("close_position")!({ positionId: 100, InstrumentID: 18, UnitsToDeduct: 5 });
+    await handlers.get("close_position")!({ positionId: 100, instrumentId: 18, unitsToDeduct: 2 });
     expect(client.post).toHaveBeenCalledWith(demoPaths.trading("market-close-orders/positions/100"), {
-      InstrumentID: 18, UnitsToDeduct: 5,
+      InstrumentId: 18, UnitsToDeduct: 2,
     });
   });
 
   it("returns errorContent when the client throws", async () => {
-    const client = createMockClient({ post: vi.fn().mockRejectedValue(new Error("position already closed")) });
+    const client = createMockClient({ post: vi.fn().mockRejectedValue(new Error("market closed")) });
     const { tool, handlers } = createMockServer();
     registerTradingTools(tool as any, client, demoPaths);
 
-    const result = await handlers.get("close_position")!({ positionId: 100, InstrumentID: 18 });
+    const result = await handlers.get("close_position")!({ positionId: 100, instrumentId: 18 });
 
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain("Failed to close position: position already closed");
+    expect(result.content[0].text).toContain("Failed to close position: market closed");
   });
 });
 
 describe("manage_order handler", () => {
-  it("cancel_open_order", async () => {
+  it("cancel_order deletes via the v2 orders endpoint", async () => {
     const { client, handlers } = setupTrading();
-    await handlers.get("manage_order")!({ action: "cancel_open_order", orderId: 5 });
-    expect(client.delete).toHaveBeenCalledWith(demoPaths.trading("market-open-orders/5"));
+    await handlers.get("manage_order")!({ action: "cancel_order", orderId: 55 });
+    expect(client.delete).toHaveBeenCalledWith("/api/v2/trading/execution/demo/orders/55");
   });
 
-  it("rejects cancel_open_order without orderId", async () => {
-    const { handlers } = setupTrading();
-    const result = await handlers.get("manage_order")!({ action: "cancel_open_order" });
+  it("rejects cancel_order without orderId", async () => {
+    const { client, handlers } = setupTrading();
+    const result = await handlers.get("manage_order")!({ action: "cancel_order" });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe("orderId is required for cancel_open_order");
+    expect(client.delete).not.toHaveBeenCalled();
   });
 
-  it("cancel_close_order", async () => {
+  it("cancel_close_order deletes via the v1 close-orders endpoint", async () => {
     const { client, handlers } = setupTrading();
-    await handlers.get("manage_order")!({ action: "cancel_close_order", orderId: 6 });
-    expect(client.delete).toHaveBeenCalledWith(demoPaths.trading("market-close-orders/6"));
+    await handlers.get("manage_order")!({ action: "cancel_close_order", orderId: 77 });
+    expect(client.delete).toHaveBeenCalledWith(demoPaths.trading("market-close-orders/77"));
   });
 
   it("rejects cancel_close_order without orderId", async () => {
     const { handlers } = setupTrading();
     const result = await handlers.get("manage_order")!({ action: "cancel_close_order" });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe("orderId is required for cancel_close_order");
   });
 
-  it("place_limit_order with all optional fields", async () => {
+  it("update_position patches SL/TP on the v2 positions endpoint", async () => {
     const { client, handlers } = setupTrading();
     await handlers.get("manage_order")!({
-      action: "place_limit_order", InstrumentID: 1, IsBuy: true, Leverage: 1, Rate: 150,
-      Amount: 100, StopLossRate: 140, TakeProfitRate: 160, IsTslEnabled: true,
-      IsNoStopLoss: false, IsNoTakeProfit: false,
+      action: "update_position", positionId: 9, stopLossRate: 90, clearTakeProfit: true,
     });
-    expect(client.post).toHaveBeenCalledWith(demoPaths.trading("limit-orders"), {
-      InstrumentID: 1, IsBuy: true, Leverage: 1, Rate: 150,
-      Amount: 100, StopLossRate: 140, TakeProfitRate: 160, IsTslEnabled: true,
-      IsNoStopLoss: false, IsNoTakeProfit: false,
+    expect(client.patch).toHaveBeenCalledWith("/api/v2/trading/demo/positions/9", {
+      stopLossRate: 90, clearTakeProfit: true,
     });
   });
 
-  it("place_limit_order with only the required fields", async () => {
+  it("update_position uses the real path when environment is real", async () => {
+    const { client, handlers } = setupTrading(realPaths);
+    await handlers.get("manage_order")!({ action: "update_position", positionId: 9, takeProfitRate: 200 });
+    expect(client.patch).toHaveBeenCalledWith("/api/v2/trading/positions/9", { takeProfitRate: 200 });
+  });
+
+  it("rejects update_position without positionId", async () => {
     const { client, handlers } = setupTrading();
-    await handlers.get("manage_order")!({ action: "place_limit_order", InstrumentID: 1, IsBuy: true, Leverage: 1, Rate: 150 });
-    expect(client.post).toHaveBeenCalledWith(demoPaths.trading("limit-orders"), {
-      InstrumentID: 1, IsBuy: true, Leverage: 1, Rate: 150,
-    });
-  });
-
-  it("place_limit_order with AmountInUnits instead of Amount", async () => {
-    const { client, handlers } = setupTrading();
-    await handlers.get("manage_order")!({
-      action: "place_limit_order", InstrumentID: 1, IsBuy: true, Leverage: 1, Rate: 150, AmountInUnits: 10,
-    });
-    expect(client.post).toHaveBeenCalledWith(demoPaths.trading("limit-orders"), {
-      InstrumentID: 1, IsBuy: true, Leverage: 1, Rate: 150, AmountInUnits: 10,
-    });
-  });
-
-  it("place_limit_order with IsBuy false (sell limit order)", async () => {
-    const { client, handlers } = setupTrading();
-    await handlers.get("manage_order")!({
-      action: "place_limit_order", InstrumentID: 1, IsBuy: false, Leverage: 1, Rate: 150,
-    });
-    expect(client.post).toHaveBeenCalledWith(demoPaths.trading("limit-orders"), {
-      InstrumentID: 1, IsBuy: false, Leverage: 1, Rate: 150,
-    });
-  });
-
-  it("rejects place_limit_order missing required fields", async () => {
-    const { handlers } = setupTrading();
-    const result = await handlers.get("manage_order")!({ action: "place_limit_order", InstrumentID: 1, IsBuy: true });
+    const result = await handlers.get("manage_order")!({ action: "update_position", stopLossRate: 90 });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe("InstrumentID, IsBuy, Leverage, and Rate are required for place_limit_order");
+    expect(client.patch).not.toHaveBeenCalled();
   });
 
-  it("cancel_limit_order", async () => {
+  it("rejects update_position with no SL/TP fields", async () => {
     const { client, handlers } = setupTrading();
-    await handlers.get("manage_order")!({ action: "cancel_limit_order", orderId: 7 });
-    expect(client.delete).toHaveBeenCalledWith(demoPaths.trading("limit-orders/7"));
-  });
-
-  it("rejects cancel_limit_order without orderId", async () => {
-    const { handlers } = setupTrading();
-    const result = await handlers.get("manage_order")!({ action: "cancel_limit_order" });
+    const result = await handlers.get("manage_order")!({ action: "update_position", positionId: 9 });
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toBe("orderId is required for cancel_limit_order");
+    expect(result.content[0].text).toContain("Invalid update");
+    expect(client.patch).not.toHaveBeenCalled();
   });
 
   it("returns errorContent when the client throws", async () => {
-    const client = createMockClient({ delete: vi.fn().mockRejectedValue(new Error("order not found")) });
+    const client = createMockClient({ delete: vi.fn().mockRejectedValue(new Error("not found")) });
     const { tool, handlers } = createMockServer();
     registerTradingTools(tool as any, client, demoPaths);
 
-    const result = await handlers.get("manage_order")!({ action: "cancel_open_order", orderId: 5 });
+    const result = await handlers.get("manage_order")!({ action: "cancel_order", orderId: 1 });
 
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain("Failed to manage order: order not found");
+    expect(result.content[0].text).toContain("Failed to manage order: not found");
   });
 });

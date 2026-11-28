@@ -35,8 +35,8 @@ export class EtoroClient {
   private buildHeaders(): Record<string, string> {
     return {
       "Content-Type": "application/json",
-      "x-api-key": this.config.apiKey,
-      "x-user-key": this.config.userKey,
+      "x-api-key": this.config.publicKey,
+      "x-user-key": this.config.privateKey,
       "x-request-id": crypto.randomUUID(),
     };
   }
@@ -158,12 +158,20 @@ export class EtoroClient {
     return this.request<T>("GET", path, { params });
   }
 
-  async post<T>(path: string, body?: unknown): Promise<T> {
-    return this.request<T>("POST", path, { body });
+  async post<T>(
+    path: string,
+    body?: unknown,
+    params?: Record<string, string | number | boolean | undefined>,
+  ): Promise<T> {
+    return this.request<T>("POST", path, { body, params });
   }
 
-  async put<T>(path: string, body?: unknown): Promise<T> {
-    return this.request<T>("PUT", path, { body });
+  async put<T>(
+    path: string,
+    body?: unknown,
+    params?: Record<string, string | number | boolean | undefined>,
+  ): Promise<T> {
+    return this.request<T>("PUT", path, { body, params });
   }
 
   async patch<T>(path: string, body?: unknown): Promise<T> {

@@ -50,31 +50,42 @@ describe("createPathResolver", () => {
     });
   });
 
-  describe("orderInfo (symmetric demo/real)", () => {
+  describe("orders (v2 unified orders)", () => {
     it("returns demo path with /demo/ segment", () => {
-      expect(demo.orderInfo("12345")).toBe(
-        "/api/v1/trading/info/demo/orders/12345"
-      );
+      expect(demo.orders()).toBe("/api/v2/trading/execution/demo/orders");
     });
 
-    it("returns real path with /real/ segment", () => {
-      expect(real.orderInfo("12345")).toBe(
-        "/api/v1/trading/info/real/orders/12345"
-      );
+    it("returns real path without /demo/ segment", () => {
+      expect(real.orders()).toBe("/api/v2/trading/execution/orders");
     });
 
-    it("accepts numeric orderId", () => {
-      expect(demo.orderInfo(99)).toBe(
-        "/api/v1/trading/info/demo/orders/99"
-      );
+    it("appends the order ID for cancellation", () => {
+      expect(demo.orders(99)).toBe("/api/v2/trading/execution/demo/orders/99");
+      expect(real.orders("123")).toBe("/api/v2/trading/execution/orders/123");
     });
   });
 
-  describe("tradeHistory (shared)", () => {
-    it("returns same path for demo and real", () => {
-      const expected = "/api/v1/trading/info/trade/history";
-      expect(demo.tradeHistory()).toBe(expected);
-      expect(real.tradeHistory()).toBe(expected);
+  describe("orderLookup (v2)", () => {
+    it("returns demo and real lookup paths", () => {
+      expect(demo.orderLookup()).toBe("/api/v2/trading/info/demo/orders:lookup");
+      expect(real.orderLookup()).toBe("/api/v2/trading/info/orders:lookup");
+    });
+  });
+
+  describe("position (v2 SL/TP update)", () => {
+    it("returns demo and real position paths", () => {
+      expect(demo.position(42)).toBe("/api/v2/trading/demo/positions/42");
+      expect(real.position("42")).toBe("/api/v2/trading/positions/42");
+    });
+  });
+
+  describe("tradeHistory (asymmetric)", () => {
+    it("returns demo path with /demo/ after /trade/", () => {
+      expect(demo.tradeHistory()).toBe("/api/v1/trading/info/trade/demo/history");
+    });
+
+    it("returns real path without a segment", () => {
+      expect(real.tradeHistory()).toBe("/api/v1/trading/info/trade/history");
     });
   });
 
@@ -107,14 +118,6 @@ describe("createPathResolver", () => {
 
     it("returns same path for demo and real", () => {
       expect(demo.watchlists()).toBe(real.watchlists());
-    });
-  });
-
-  describe("feeds", () => {
-    it("returns feeds path", () => {
-      expect(demo.feeds("instrument/1")).toBe(
-        "/api/v1/feeds/instrument/1"
-      );
     });
   });
 
@@ -154,9 +157,10 @@ describe("createPathResolver", () => {
     });
   });
 
-  describe("reactions", () => {
-    it("returns reactions path", () => {
-      expect(demo.reactions("like")).toBe("/api/v1/reactions/like");
+  describe("agentPortfoliosV2", () => {
+    it("returns v2 base path and subpaths", () => {
+      expect(demo.agentPortfoliosV2()).toBe("/api/v2/agent-portfolios");
+      expect(real.agentPortfoliosV2("user-tokens/scopes")).toBe("/api/v2/agent-portfolios/user-tokens/scopes");
     });
   });
 

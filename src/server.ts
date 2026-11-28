@@ -9,7 +9,6 @@ import { registerPortfolioTools } from "./tools/portfolio.js";
 import { registerSocialTools } from "./tools/social.js";
 import { registerWatchlistTools } from "./tools/watchlists.js";
 import { registerDiscoveryTools } from "./tools/discovery.js";
-import { registerFeedTools } from "./tools/feeds.js";
 import { registerAgentPortfolioTools } from "./tools/agent-portfolios.js";
 
 export function createServer() {
@@ -29,7 +28,6 @@ export function createServer() {
   registerSocialTools(server, client, paths);
   registerWatchlistTools(server, client, paths);
   registerDiscoveryTools(server, client, paths);
-  registerFeedTools(server, client, paths);
   registerAgentPortfolioTools(server, client, paths);
 
   return server;
