@@ -49,7 +49,7 @@ MCP server and CLI for the eToro Public API. Provides 17 MCP tools and a full CL
 ## Tech Stack
 
 - **Runtime:** Node.js 22+ (ESM via `"type": "module"`)
-- **Language:** TypeScript 5.7+ with `NodeNext` module resolution
+- **Language:** TypeScript 6.0+ with `NodeNext` module resolution (`tsconfig.json` sets `"types": ["node"]` — TS 6 no longer auto-includes `@types/*`)
 - **MCP SDK:** `@modelcontextprotocol/sdk` v1.x (`McpServer` from `@modelcontextprotocol/sdk/server/mcp.js`)
 - **Validation:** Zod (required peer dep of the SDK)
 - **Test:** Vitest (coverage thresholds enforced: 78% statements, 65% branches, 90% functions, 79% lines)
